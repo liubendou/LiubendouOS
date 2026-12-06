@@ -1,0 +1,21 @@
+{
+  "repo_notes": [
+    {
+      "content": "LiubendouOS is a universal Android 8-16 open-source hardening suite combining a Magisk/KernelSU/APatch module, LiubendouVault (LSPosed/Vector App Gate + AndroidKeyStore AES-256-GCM encrypted vault), optional Linux 4.4-6.12+ kernel module, and an Agent Skill + zero-dependency stdio MCP server."
+    }
+  ],
+  "pages": [
+    {
+      "title": "Architecture & IPC Design",
+      "purpose": "Explain VaultStateProvider UID-enforced ContentProvider IPC, Android 10-16 ActivityStarter hook, and Android 14+ specialUse foreground service compliance."
+    },
+    {
+      "title": "Multi-SoC Kernel, ZRAM & OEM Battery Guard",
+      "purpose": "Document pre-Zygote post-fs-data.sh ZRAM scaling, cpufreq/policy* dynamic tuning, UtilClamp vs SchedTune detection, and 9-node OEM charging control probing."
+    },
+    {
+      "title": "AI Agent Integration (SKILL.md, CLI & MCP)",
+      "purpose": "Document tools/mcp_server.py, skills/liubendou-os/SKILL.md, and non-interactive --json CLI usage."
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+name: Build & Verify LiubendouOS Universal
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Python Pillow & libopus
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopus0 libopusfile0 fonts-dejavu-core fonts-noto-cjk
+          python3 -m pip install --upgrade pip pillow
+
+      - name: Lint POSIX shell scripts
+        run: |
+          sh -n module/customize.sh
+          sh -n module/post-fs-data.sh
+          sh -n module/service.sh
+          sh -n module/action.sh
+          sh -n module/system/bin/lbd-kernel-tune
+          sh -n module/system/bin/lbd-shell-sandbox
+
+      - name: Lint Python tools & benchmarks
+        run: |
+          python3 -m py_compile tools/*.py benchmarks/*.py
+
+      - name: Generate assets, compile APK & package universal module
+        run: |
+          python3 tools/gen_brand_assets.py
+          python3 tools/gen_ui_sounds.py
+          python3 tools/package_module.py --yes --json
+
+      - name: Run reproducible benchmarks & MCP handshake test
+        run: |
+          python3 benchmarks/run_benchmarks.py --json
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' | python3 tools/mcp_server.py
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiubendouOS-Universal-Release
+          path: |
+            dist/LiubendouOS_Universal_Module.zip
+            dist/LiubendouVault.apk

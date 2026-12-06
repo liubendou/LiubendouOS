@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "LiubendouOS",
+  "description": "Universal Android 8-16 hardening, multi-SoC pre-Zygote ZRAM & battery guard module (Magisk/KernelSU/APatch), zero-latency LSPosed/Vector App Gate, AndroidKeyStore AES-256-GCM vault, and Agent Skill/MCP automation toolkit.",
+  "folders": ["docs", "benchmarks", "kernel_patch", "skills"],
+  "excludeFolders": [".github", "dist", "build", "assets"],
+  "excludeFiles": ["LICENSE"],
+  "rules": [
+    "Always invoke tools/package_module.py, tools/deploy_assistant.py, and benchmarks/run_benchmarks.py with --json and --yes in automated agent sessions.",
+    "Use VaultStateProvider (content://com.liubendou.vault.state) for cross-process IPC; never use custom Settings.Global keys on Android 12+.",
+    "Never spoof ro.product.* in module/system.prop or bundle SoC-specific thermal-engine.conf in the universal module."
+  ]
+}

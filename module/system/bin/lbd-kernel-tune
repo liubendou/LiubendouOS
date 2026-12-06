@@ -1,0 +1,194 @@
+#!/system/bin/sh
+# ==============================================================================
+# lbd-kernel-tune - LiubendouOS Universal Multi-SoC Kernel & Hardening Engine
+# Auto-adapts to Qualcomm Snapdragon, MediaTek Dimensity/Helio, Google Tensor,
+# Samsung Exynos, and Kirin (4-core to 10-core, Linux 4.4 to 6.12+ GKI).
+# Usage: lbd-kernel-tune [status]
+# ==============================================================================
+
+CONF="/data/adb/liubendou/config.conf"
+[ -f "$CONF" ] && . "$CONF"
+
+w() {
+    [ -e "$1" ] && echo "$2" > "$1" 2>/dev/null
+}
+
+detect_battery_node() {
+    for node in \
+        /sys/class/power_supply/battery/input_suspend \
+        /sys/class/power_supply/battery/charging_enabled \
+        /sys/class/power_supply/battery/battery_charging_enabled \
+        /sys/class/power_supply/battery/mmi_charging_enable \
+        /sys/class/power_supply/battery/batt_slate_mode \
+        /sys/class/power_supply/battery/charge_disable \
+        /sys/class/power_supply/battery/stop_charging_enable \
+        /sys/class/power_supply/main/charging_enabled \
+        /sys/class/power_supply/charger/charging_enabled; do
+        if [ -e "$node" ]; then
+            echo "$node ($(cat "$node" 2>/dev/null))"
+            return
+        fi
+    done
+    echo "None detected on this kernel"
+}
+
+show_status() {
+    echo "============================================================"
+    echo "  LIUBENDOU OS · Universal Kernel & Hardening Status"
+    echo "============================================================"
+    echo "Device       : $(getprop ro.product.manufacturer) $(getprop ro.product.model) ($(getprop ro.product.device))"
+    echo "Android      : $(getprop ro.build.version.release) (API $(getprop ro.build.version.sdk))"
+    echo "Kernel       : $(uname -r)"
+    echo "CPU Cores    : $(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo)"
+    for pol in /sys/devices/system/cpu/cpufreq/policy*; do
+        [ -d "$pol" ] || continue
+        PNAME="${pol##*/}"
+        GOV="$(cat "$pol/scaling_governor" 2>/dev/null)"
+        MAXF="$(cat "$pol/cpuinfo_max_freq" 2>/dev/null)"
+        echo "  $PNAME    : gov=${GOV:-N/A} max=${MAXF:-N/A}kHz"
+    done
+    echo "ZRAM Comp    : $(cat /sys/block/zram0/comp_algorithm 2>/dev/null || echo N/A)"
+    echo "ZRAM Size    : $(awk '{printf "%.0f MB", $1/1048576}' /sys/block/zram0/disksize 2>/dev/null || echo N/A)"
+    echo "MGLRU        : $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null || echo 'N/A')"
+    for blk in /sys/block/sda /sys/block/nvme0n1 /sys/block/mmcblk0; do
+        if [ -d "$blk/queue" ]; then
+            echo "Storage      : ${blk##*/} sched=$(cat "$blk/queue/scheduler" 2>/dev/null) ra=$(cat "$blk/queue/read_ahead_kb" 2>/dev/null)KB"
+            break
+        fi
+    done
+    echo "TCP Cong     : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+    echo "Battery      : $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)% | Temp: $(cat /sys/class/power_supply/battery/temp 2>/dev/null) (0.1C)"
+    echo "Charge Node  : $(detect_battery_node)"
+    echo "kptr_restrict: $(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)"
+    echo "dmesg_restr  : $(cat /proc/sys/kernel/dmesg_restrict 2>/dev/null)"
+    echo "ptrace_scope : $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 'N/A')"
+    echo "============================================================"
+}
+
+if [ "$1" = "status" ]; then
+    show_status
+    exit 0
+fi
+
+# ------------------------------------------------------------------------------
+# 1. Dynamic Multi-Cluster CPU Governor & Scheduler Tuning (No Hardcoded Core IDs)
+# ------------------------------------------------------------------------------
+for pol in /sys/devices/system/cpu/cpufreq/policy*; do
+    [ -d "$pol" ] || continue
+    GOV="$(cat "$pol/scaling_governor" 2>/dev/null)"
+    case "$GOV" in
+        schedutil)
+            w "$pol/schedutil/up_rate_limit_us" 500
+            w "$pol/schedutil/down_rate_limit_us" 20000
+            w "$pol/schedutil/iowait_boost_enable" 1
+            ;;
+        walt)
+            w "$pol/walt/up_rate_limit_us" 500
+            w "$pol/walt/down_rate_limit_us" 20000
+            ;;
+        interactive)
+            w "$pol/interactive/go_hispeed_load" 85
+            w "$pol/interactive/min_sample_time" 38000
+            w "$pol/interactive/timer_rate" 20000
+            w "$pol/interactive/use_sched_load" 1
+            ;;
+    esac
+done
+
+# Modern UtilClamp (Android 12-16 GKI) OR legacy SchedTune (Android 8-11)
+if [ -e /dev/cpuctl/top-app/cpu.uclamp.min ]; then
+    w /dev/cpuctl/top-app/cpu.uclamp.min 10
+    w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    w /dev/cpuctl/background/cpu.uclamp.max 40
+elif [ -e /dev/stune/top-app/schedtune.boost ]; then
+    w /dev/stune/top-app/schedtune.boost 8
+    w /dev/stune/top-app/schedtune.prefer_idle 1
+    w /dev/stune/background/schedtune.boost 0
+    w /dev/stune/background/schedtune.prefer_idle 0
+fi
+
+w /proc/sys/kernel/sched_autogroup_enabled 0
+w /proc/sys/kernel/sched_child_runs_first 0
+w /proc/sys/kernel/sched_migration_cost_ns 500000
+
+# ------------------------------------------------------------------------------
+# 2. Memory, MGLRU & Safe ZRAM Fallback (Skipped if already configured or busy)
+# ------------------------------------------------------------------------------
+if [ -e /sys/kernel/mm/lru_gen/enabled ]; then
+    w /sys/kernel/mm/lru_gen/enabled y
+    w /sys/kernel/mm/lru_gen/min_ttl_ms 1000
+fi
+
+w /proc/sys/vm/swappiness 80
+w /proc/sys/vm/page-cluster 0
+w /proc/sys/vm/vfs_cache_pressure 60
+w /proc/sys/vm/dirty_ratio 15
+w /proc/sys/vm/dirty_background_ratio 5
+w /proc/sys/vm/dirty_expire_centisecs 500
+w /proc/sys/vm/dirty_writeback_centisecs 300
+w /proc/sys/vm/stat_interval 10
+w /proc/sys/vm/oom_dump_tasks 0
+
+# ------------------------------------------------------------------------------
+# 3. Universal Storage I/O Tuning (UFS sd*, NVMe nvme*, eMMC mmcblk*, dm-*)
+# ------------------------------------------------------------------------------
+for blk in /sys/block/sd* /sys/block/nvme* /sys/block/mmcblk* /sys/block/dm-*; do
+    [ ! -d "$blk/queue" ] && continue
+    case "$blk" in
+        *boot*|*rpmb*) continue ;;
+    esac
+    w "$blk/queue/iostats" 0
+    w "$blk/queue/add_random" 0
+    w "$blk/queue/read_ahead_kb" 128
+    w "$blk/queue/nr_requests" 64
+    AVAIL_IO="$(cat "$blk/queue/scheduler" 2>/dev/null)"
+    for sched in mq-deadline kyber bfq cfq none noop; do
+        case "$AVAIL_IO" in
+            *"$sched"*) w "$blk/queue/scheduler" "$sched"; break ;;
+        esac
+    done
+done
+
+# ------------------------------------------------------------------------------
+# 4. Safe Multi-Vendor GPU Tuning (Preserves Thermal Safety)
+# ------------------------------------------------------------------------------
+if [ -d /sys/class/kgsl/kgsl-3d0 ]; then
+    w /sys/class/kgsl/kgsl-3d0/bus_split 1
+    w /sys/class/kgsl/kgsl-3d0/force_clk_on 0
+    w /sys/class/kgsl/kgsl-3d0/force_rail_on 0
+    w /sys/class/kgsl/kgsl-3d0/devfreq/adrenoboost 1
+fi
+
+# ------------------------------------------------------------------------------
+# 5. Network Stack Tuning (TCP BBR / FQ_CODEL / TFO)
+# ------------------------------------------------------------------------------
+AVAIL_TCP="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)"
+for cc in bbr westwood cubic; do
+    case "$AVAIL_TCP" in
+        *"$cc"*)
+            w /proc/sys/net/ipv4/tcp_congestion_control "$cc"
+            break
+            ;;
+    esac
+done
+w /proc/sys/net/core/default_qdisc fq_codel
+w /proc/sys/net/ipv4/tcp_fastopen 3
+w /proc/sys/net/ipv4/tcp_ecn 1
+w /proc/sys/net/ipv4/tcp_tw_reuse 1
+w /proc/sys/net/ipv4/tcp_slow_start_after_idle 0
+w /proc/sys/net/core/rmem_max 8388608
+w /proc/sys/net/core/wmem_max 8388608
+
+# ------------------------------------------------------------------------------
+# 6. Runtime Kernel Security Hardening (Hardened Sysctl)
+# ------------------------------------------------------------------------------
+w /proc/sys/kernel/kptr_restrict 2
+w /proc/sys/kernel/dmesg_restrict 1
+w /proc/sys/kernel/perf_event_paranoid 3
+w /proc/sys/kernel/yama/ptrace_scope 2
+w /proc/sys/kernel/randomize_va_space 2
+w /proc/sys/fs/protected_hardlinks 1
+w /proc/sys/fs/protected_symlinks 1
+w /proc/sys/net/ipv4/conf/all/rp_filter 1
+w /proc/sys/net/ipv4/conf/default/rp_filter 1
+w /proc/sys/net/ipv4/icmp_echo_ignore_broadcasts 1

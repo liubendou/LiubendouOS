@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "liubendou-os"
+version = "2.1.0"
+description = "Universal Android 8-16 hardening, multi-SoC kernel/ZRAM/battery-guard module builder, ADB deploy CLI, and zero-dependency MCP server."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+authors = [
+  { name = "LIUBENDOU Open Source Contributors" }
+]
+keywords = [
+  "android",
+  "magisk",
+  "kernelsu",
+  "apatch",
+  "lsposed",
+  "vector",
+  "android-hardening",
+  "zram",
+  "battery-limit",
+  "mcp-server",
+  "agent-skill",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Topic :: Security",
+  "Topic :: System :: Operating System Kernels :: Linux",
+]
+dependencies = [
+  "pillow>=10.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/liubendou/LiubendouOS"
+Repository = "https://github.com/liubendou/LiubendouOS"
+Issues = "https://github.com/liubendou/LiubendouOS/issues"
+
+[project.scripts]
+liubendou-os = "tools.deploy_assistant:main"
+liubendou-os-build = "tools.package_module:main"
+liubendou-os-mcp = "tools.mcp_server:main"
+
+[tool.setuptools]
+packages = ["tools", "benchmarks"]

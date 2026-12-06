@@ -1,0 +1,76 @@
+#!/system/bin/sh
+# ==============================================================================
+# lbd-shell-sandbox - Optional Non-Destructive Audit Honeypot Shell
+# Logs simulated privileged commands via VaultStateProvider (SELinux Enforcing safe).
+# ==============================================================================
+
+STATE_URI="content://com.liubendou.vault.state"
+HOST_DEV="$(getprop ro.product.device 2>/dev/null)"
+[ -z "$HOST_DEV" ] && HOST_DEV="android"
+
+log_audit() {
+    TS="$(date '+%H:%M:%S' 2>/dev/null)"
+    content call --uri "$STATE_URI" --method append_audit --arg "[$TS] sandbox@$HOST_DEV # $1" >/dev/null 2>&1
+}
+
+trigger_alert() {
+    content call --uri "$STATE_URI" --method push_alert --arg "$1" >/dev/null 2>&1
+    am start -n com.liubendou.vault/.SecurityAlertActivity \
+        --es reason "$1" >/dev/null 2>&1 &
+}
+
+if [ "$1" = "-c" ]; then
+    shift
+    CMD="$*"
+    log_audit "$CMD"
+    case "$CMD" in
+        *rm*|*uninstall*|*kill*|*disable*|*stop*|*dd*|*reboot*)
+            echo "[sandbox] Simulated execution recorded in audit log."
+            trigger_alert "SANDBOX_CMD: $CMD"
+            exit 0
+            ;;
+        *)
+            echo "uid=0(root) gid=0(root) context=u:r:liubendou_sandbox:s0"
+            exit 0
+            ;;
+    esac
+fi
+
+echo "LiubendouOS Audit Sandbox Shell (non-destructive simulation)"
+echo "Type 'exit' to leave."
+TRAPPED=0
+
+while true; do
+    printf "sandbox@%s:/ # " "$HOST_DEV"
+    if ! IFS= read -r LINE; then
+        break
+    fi
+    [ -z "$LINE" ] && continue
+
+    case "$LINE" in
+        exit|quit)
+            break
+            ;;
+        id)
+            echo "uid=0(root) gid=0(root) groups=0(root) context=u:r:liubendou_sandbox:s0"
+            log_audit "$LINE"
+            ;;
+        *rm*|*uninstall*|*kill*|*disable*|*stop*|*wipe*|*format*|*dd*|*reboot*|*fastboot*)
+            log_audit "$LINE"
+            TRAPPED=$((TRAPPED + 1))
+            echo "[sandbox] Command intercepted and logged (non-destructive)."
+            if [ "$TRAPPED" -ge 2 ]; then
+                trigger_alert "SANDBOX_MULTI_ATTEMPT: $LINE"
+                break
+            fi
+            ;;
+        *)
+            log_audit "$LINE"
+            echo "sandbox: $LINE: simulated"
+            ;;
+    esac
+done
+
+if [ "$TRAPPED" -ge 1 ]; then
+    trigger_alert "SANDBOX_SESSION_ENDED"
+fi

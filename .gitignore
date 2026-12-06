@@ -1,0 +1,21 @@
+# Build & release artifacts
+build/
+dist/
+*.apk
+*.apk.idsig
+
+# Signing keys & local secrets (NEVER commit!)
+*.jks
+*.keystore
+*.pk8
+*.pem
+kernel_patch/lbd_secret.h
+
+# Python & IDE
+__pycache__/
+*.py[cod]
+.venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

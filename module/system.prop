@@ -1,0 +1,8 @@
+# ==============================================================================
+# system.prop - LiubendouOS Universal Safe Properties
+# Intentionally DOES NOT spoof ro.product.* or force skiagl/hwui cache sizes,
+# preserving OEM Camera HALs, Vulkan/SkiaVK acceleration, and device compatibility.
+# ==============================================================================
+
+ro.liubendou.os.version=2.1.0-oss
+ro.liubendou.os.edition=universal
