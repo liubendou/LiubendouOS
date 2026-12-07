@@ -52,7 +52,7 @@ liubendou-os --help
 
 > All local footprint, audio decode, and shell checks are reproducible via [`benchmarks/run_benchmarks.py`](./benchmarks/run_benchmarks.py) (`python3 benchmarks/run_benchmarks.py --json`).
 
-| Dimension | **LiubendouOS v2.1.0** | **GrapheneOS** | **ACC (VR-25)** | **Legacy Overlay App Lockers** |
+| Dimension | **LiubendouOS v2.2.0** | **GrapheneOS** | **ACC (VR-25)** | **Legacy Overlay App Lockers** |
 | :--- | :---: | :---: | :---: | :---: |
 | Supported Hardware | **Any Android 8–16 (Snapdragon / MediaTek / Tensor / Exynos)** | Google Pixel only | Any rooted Android | Any Android |
 | Single-Package Size / Bytecode | **4.80 MB ZIP** (`65.2 KB` DEX, `1.06 MB` APK) | Full OS image (~1.5 GB) | ~2 MB CLI module | 15–60 MB (often ad-SDK heavy) |
@@ -109,8 +109,8 @@ python3 tools/gen_brand_assets.py --width 1080 --height 2400 --brand-cn "六本�
 ## Core Architecture & Safety Guarantees
 
 1. **Zero Lockout & Zero OEM Breakage**: App Gate defaults to **standby** until you set your own PBKDF2-HMAC-SHA256 passphrase (`120,000` iterations + random salt). Dynamic launcher (`CATEGORY_HOME`) and IME (`DEFAULT_INPUT_METHOD`) discovery plus **46** built-in OEM safeguards prevent lockouts across Pixel, HyperOS/MIUI, OneUI, ColorOS/OxygenOS, OriginOS, Nothing OS, and Harmony/EMUI. `system.prop` never spoofs `ro.product.*` or forces `skiagl`.
-2. **Android 12–16 Compliance**: Uses a dedicated UID-restricted `VaultStateProvider` (`ContentProvider.call`) instead of custom `Settings.Global` keys, and declares `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` with 3-argument `startForeground()` on Android 14+.
-3. **Optional Linux 4.4 – 6.12+ Kernel Guard Module (`kernel_patch/`)**: GPL-2.0-only module exposing `/proc/liubendou_guard` and `/dev/lbd_guard` with constant-time `crypto_memneq` SHA-256 verification. Generate your personal gitignored secret header via `python3 tools/gen_kernel_secret_header.py`.
+2. **Android 12–16 & KernelSU/LSPosed 2.x Real-Device Compliance**: Installs `LiubendouVault.apk` to `/data/app/` (immune to KernelSU/APatch `umount`), stores config as atomic JSON in `getFilesDir()` (immune to LSPosed 2.2.x `SharedPreferences` `/data/misc/apexdata` redirection), uses UID-restricted `VaultStateProvider` IPC, forces soft-keyboard auto-popup on `AppGateActivity`, and auto-grants `ACCESS_RESTRICTED_SETTINGS`.
+3. **3-Layer Anti-Wipe Protection ([docs/anti_wipe_and_avb.md](./docs/anti_wipe_and_avb.md))**: One-command Device Owner provisioning (`python3 tools/deploy_assistant.py --provision-device-owner --yes`) enforces `DISALLOW_FACTORY_RESET`, `DISALLOW_SAFE_BOOT`, `DISALLOW_ADD_USER`, `DISALLOW_UNINSTALL_APPS`, and `setUninstallBlocked`, paired with optional kernel reboot interception (`kernel_patch/liubendou_guard_kernel.c`), password-locked Recovery guidance, and `avb_custom_key` hardware relocking notes.
 4. **Runtime Hot Config (`/data/adb/liubendou/config.conf`)**: Toggle 80%/70% battery guard, lockscreen idle BFU auto-reboot, lockscreen USB data cutoff (safely restores original `sys.usb.config` on unlock), and ZRAM size without reflashing. Run `su -c "lbd-kernel-tune status"` or tap the **Action** button in Magisk 28+ / KernelSU / APatch.
 
 ---

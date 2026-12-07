@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "liubendou-os"
-version = "2.1.0"
+version = "2.2.0"
 description = "Universal Android 8-16 hardening, multi-SoC kernel/ZRAM/battery-guard module builder, ADB deploy CLI, and zero-dependency MCP server."
 readme = "README.md"
 license = { text = "Apache-2.0" }

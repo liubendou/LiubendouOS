@@ -100,11 +100,12 @@ PKG="com.liubendou.vault"
 APK_SRC="$MODDIR/assets/LiubendouVault.apk"
 if [ -f "$APK_SRC" ]; then
     CUR_VER="$(dumpsys package "$PKG" 2>/dev/null | awk -F= '/versionCode=/{print $2; exit}' | awk '{print $1}')"
-    if [ -z "$CUR_VER" ] || [ "$CUR_VER" -lt 212 ] 2>/dev/null; then
+    if [ -z "$CUR_VER" ] || [ "$CUR_VER" -lt 220 ] 2>/dev/null; then
         pm install -r "$APK_SRC" >/dev/null 2>&1
     fi
 fi
 pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null
+appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
 appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null
 am start-foreground-service -n "$PKG/.VaultBackgroundService" >/dev/null 2>&1
 

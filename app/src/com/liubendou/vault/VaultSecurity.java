@@ -580,6 +580,10 @@ public final class VaultSecurity {
                 if (lock) dpm.addUserRestriction(admin, r);
                 else dpm.clearUserRestriction(admin, r);
             }
+            try {
+                dpm.setUninstallBlocked(admin, ctx.getPackageName(), lock);
+            } catch (Throwable ignored) {
+            }
             return true;
         } catch (Throwable ignored) {
             return false;

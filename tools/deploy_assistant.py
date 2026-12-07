@@ -78,6 +78,7 @@ def main() -> int:
     parser.add_argument("--probe", action="store_true", help="Probe connected Android device info and exit")
     parser.add_argument("--push-module", action="store_true", help="Push LiubendouOS_Universal_Module.zip to /sdcard/Download/")
     parser.add_argument("--install-apk", action="store_true", help="Install LiubendouVault.apk standalone via adb install -r")
+    parser.add_argument("--provision-device-owner", action="store_true", help="Provision LiubendouVault as Device Owner (requires 0 accounts on freshly reset device)")
     parser.add_argument("--status", action="store_true", help="Query live `lbd-kernel-tune status` over ADB")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     parser.add_argument("-y", "--yes", "--non-interactive", action="store_true", help="Non-interactive mode")
@@ -113,6 +114,12 @@ def main() -> int:
         out = run_adb(["install", "-r", str(DIST_APK)], check=True)
         emit({"ok": True, "action": "install_apk", "adb_output": out}, args.json)
         return 0
+
+    if args.provision_device_owner:
+        out = run_adb(["shell", "dpm", "set-device-owner", "com.liubendou.vault/.VaultDeviceAdminReceiver"])
+        ok = "Success" in out
+        emit({"ok": ok, "action": "provision_device_owner", "adb_output": out}, args.json)
+        return 0 if ok else 1
 
     if args.status:
         out = run_adb(["shell", "su", "-c", "/system/bin/lbd-kernel-tune status"])

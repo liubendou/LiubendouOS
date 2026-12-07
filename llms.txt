@@ -9,4 +9,5 @@
 - [Benchmarks](./benchmarks/README.md): Reproducible local footprint, POSIX shell, and RFC 7845 Ogg Opus verification metrics.
 - [Agent Skill](./skills/liubendou-os/SKILL.md): Trigger rules and non-interactive commands for `npx skills add`.
 - [Kernel Integration](./kernel_patch/KERNEL_INTEGRATION.md): Optional GPL-2.0 Linux 4.4-6.12+ kernel guard compilation guide.
+- [Anti-Wipe & AVB Guide](./docs/anti_wipe_and_avb.md): 3-layer anti-factory-reset defense (Device Owner, Recovery lock, `avb_custom_key` hardware relocking).
 - [Security Policy](./SECURITY.md): Cryptographic model (PBKDF2-HMAC-SHA256 120k iterations + AndroidKeyStore AES-256-GCM) and zero-network guarantee.

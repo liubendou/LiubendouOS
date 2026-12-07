@@ -12,7 +12,7 @@ MODEL="$(getprop ro.product.model)"
 ARCH="$(getprop ro.product.cpu.abi)"
 
 ui_print "===================================================="
-ui_print "  L I U B E N D O U   O S   v2.1.2  (Open Source)"
+ui_print "  L I U B E N D O U   O S   v2.2.0  (Open Source)"
 ui_print "===================================================="
 ui_print "- Device : ${MODEL:-Unknown} (${DEV:-generic})"
 ui_print "- Android: API ${API:-unknown} | ABI: ${ARCH:-unknown}"

@@ -52,7 +52,7 @@ liubendou-os --help
 
 > 所有体积、Opus 解码与脚本安全指标均可通过 [`benchmarks/run_benchmarks.py`](./benchmarks/run_benchmarks.py) 本地一键复现（`python3 benchmarks/run_benchmarks.py --json`）。
 
-| 维度 | **LiubendouOS v2.1.0** | **GrapheneOS** | **ACC (VR-25)** | **传统拼凑方案 / 悬浮窗应用锁** |
+| 维度 | **LiubendouOS v2.2.0** | **GrapheneOS** | **ACC (VR-25)** | **传统拼凑方案 / 悬浮窗应用锁** |
 | :--- | :---: | :---: | :---: | :---: |
 | 支持机型范围 | **全机型 Android 8–16（高通 / 联发科 / Tensor / Exynos）** | 仅限 Google Pixel | 任意 Root 安卓机 | 任意安卓机 |
 | 交付体积与字节码 | **4.80 MB 单包**（`65.2 KB` DEX，`1.06 MB` APK） | 完整系统镜像（~1.5 GB） | ~2 MB 命令行模块 | 15–60 MB（常含第三方 SDK） |
@@ -79,9 +79,12 @@ python3 tools/package_module.py --yes --json
 # 2. 运行可复现体积、POSIX 脚本与 RFC 7845 Opus 音频基准校验
 python3 benchmarks/run_benchmarks.py --json
 
-# 3. 探测已连接安卓手机（机型 / Android API / Root 框架）
+# 3. 探测已连接安卓手机 / 一键激活 Device Owner 防格机策略（刚格机零账号时可用）
 python3 tools/deploy_assistant.py --probe --json
+python3 tools/deploy_assistant.py --provision-device-owner --yes --json
 ```
+
+> **v2.2.0 真机实测加固更新**：已在 Android 15 + KernelSU + LSPosed 2.2.x 实机验证——APK 自动装入 `/data/app/` 免疫 KernelSU `umount`、原子 JSON 存储免疫 LSPosed `SharedPreferences` 重定向、门禁页自动拉起软键盘、Toybox `swapon` 参数修正，详见 [防格机三道防线与 AVB 回锁指南](./docs/anti_wipe_and_avb.md)。
 
 ### 接入零依赖 MCP Server（Claude Code / Cursor / Antigravity）
 

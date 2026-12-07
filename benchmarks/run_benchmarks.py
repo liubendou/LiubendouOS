@@ -112,7 +112,7 @@ def main() -> int:
 
     result = {
         "project": "LiubendouOS",
-        "version": "2.1.0",
+        "version": "2.2.0",
         "footprint": bench_artifact_footprint(),
         "audio_opus_rfc7845": bench_ui_audio_decode(),
         "shell_posix": bench_shell_validation(),

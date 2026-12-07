@@ -16,6 +16,8 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.TranslateAnimation;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -116,6 +118,15 @@ public class AppGateActivity extends Activity {
         input.setTextColor(Color.WHITE);
         input.setTextSize(16);
         input.setSingleLine(true);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                tryUnlock();
+                return true;
+            }
+            return false;
+        });
         input.setGravity(Gravity.CENTER);
         input.setPadding(dp(16), dp(14), dp(16), dp(14));
         GradientDrawable inBg = new GradientDrawable();
@@ -165,6 +176,23 @@ public class AppGateActivity extends Activity {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         root.addView(cardView, cardLp);
         setContentView(root);
+        showKeyboardSoon();
+    }
+
+    private void showKeyboardSoon() {
+        if (input == null) return;
+        input.setFocusableInTouchMode(true);
+        input.requestFocus();
+        input.postDelayed(() -> {
+            try {
+                input.requestFocus();
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+                }
+            } catch (Throwable ignored) {
+            }
+        }, 180);
     }
 
     private void tryUnlock() {
@@ -206,6 +234,7 @@ public class AppGateActivity extends Activity {
             } catch (Throwable ignored) {
             }
         }
+        showKeyboardSoon();
     }
 
     @Override
