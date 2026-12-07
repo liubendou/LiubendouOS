@@ -4,5 +4,5 @@
 # preserving OEM Camera HALs, Vulkan/SkiaVK acceleration, and device compatibility.
 # ==============================================================================
 
-ro.liubendou.os.version=2.1.1-oss
+ro.liubendou.os.version=2.1.2-oss
 ro.liubendou.os.edition=universal

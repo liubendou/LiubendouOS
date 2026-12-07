@@ -5,10 +5,11 @@ import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.UserManager;
@@ -23,8 +24,9 @@ import android.util.Base64;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -47,15 +49,15 @@ import javax.crypto.spec.PBEKeySpec;
 /**
  * Core cryptography, hardware keystore AES-256-GCM vault, multi-OEM launcher/IME detection,
  * Device Owner policy controls, and live telemetry helper for LiubendouOS.
+ * Uses atomic JSON file storage inside getFilesDir() (100% immune to LSPosed 2.x SharedPreferences
+ * apexdata redirection under SELinux Enforcing).
  */
 public final class VaultSecurity {
-
-    public static final String PREFS = "liubendou_vault_prefs";
-    public static final String PREFS_STATE = "liubendou_vault_state_dce";
 
     private static final String KEY_ALIAS = "liubendou_vault_aes256_gcm";
     private static final int PBKDF2_ITERATIONS = 120_000;
     private static final int PBKDF2_KEY_BITS = 256;
+    private static final Object STORE_LOCK = new Object();
 
     private static Typeface cachedLightFont;
     private static Typeface cachedMonoFont;
@@ -109,8 +111,68 @@ public final class VaultSecurity {
 
     private VaultSecurity() {}
 
-    public static SharedPreferences prefs(Context ctx) {
-        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    // -------------------------------------------------------------------------
+    // Atomic Private JSON Config Store (Immune to LSPosed SharedPreferences Hook)
+    // -------------------------------------------------------------------------
+
+    private static File getConfigFile(Context ctx) {
+        File dir = ctx.getApplicationContext().getFilesDir();
+        return new File(dir, "vault_config.json");
+    }
+
+    private static JSONObject readConfig(Context ctx) {
+        synchronized (STORE_LOCK) {
+            File f = getConfigFile(ctx);
+            if (!f.isFile()) return new JSONObject();
+            try (FileInputStream fis = new FileInputStream(f)) {
+                byte[] buf = new byte[(int) Math.min(f.length(), 262144)];
+                int n = fis.read(buf);
+                if (n > 0) {
+                    return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) {
+            }
+            return new JSONObject();
+        }
+    }
+
+    private static void writeConfig(Context ctx, JSONObject obj) {
+        synchronized (STORE_LOCK) {
+            File f = getConfigFile(ctx);
+            File parent = f.getParentFile();
+            if (parent != null && !parent.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                parent.mkdirs();
+            }
+            File tmp = new File(parent, f.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            } catch (Throwable ignored) {
+                return;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.renameTo(f);
+        }
+    }
+
+    private static void putString(Context ctx, String key, String val) {
+        JSONObject obj = readConfig(ctx);
+        try {
+            if (val == null) obj.remove(key);
+            else obj.put(key, val);
+            writeConfig(ctx, obj);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void putBoolean(Context ctx, String key, boolean val) {
+        JSONObject obj = readConfig(ctx);
+        try {
+            obj.put(key, val);
+            writeConfig(ctx, obj);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static Typeface getLightFont(Context ctx) {
@@ -170,11 +232,11 @@ public final class VaultSecurity {
     }
 
     public static boolean hasPassphraseConfigured(Context ctx) {
-        return !prefs(ctx).getString("gate_pass_hash", "").isEmpty();
+        return !readConfig(ctx).optString("gate_pass_hash", "").isEmpty();
     }
 
     public static boolean hasAdminConfigured(Context ctx) {
-        return !prefs(ctx).getString("admin_pass_hash", "").isEmpty();
+        return !readConfig(ctx).optString("admin_pass_hash", "").isEmpty();
     }
 
     public static boolean setGatePassphrase(Context ctx, String passphrase) {
@@ -182,8 +244,7 @@ public final class VaultSecurity {
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            String encoded = hashWithPbkdf2(passphrase.trim(), salt);
-            prefs(ctx).edit().putString("gate_pass_hash", encoded).apply();
+            putString(ctx, "gate_pass_hash", hashWithPbkdf2(passphrase.trim(), salt));
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -191,7 +252,7 @@ public final class VaultSecurity {
     }
 
     public static boolean verifyGatePassphrase(Context ctx, String input) {
-        String stored = prefs(ctx).getString("gate_pass_hash", "");
+        String stored = readConfig(ctx).optString("gate_pass_hash", "");
         if (stored.isEmpty()) return false;
         return verifyPbkdf2(input != null ? input.trim() : "", stored);
     }
@@ -201,8 +262,7 @@ public final class VaultSecurity {
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            String encoded = hashWithPbkdf2(password.trim(), salt);
-            prefs(ctx).edit().putString("admin_pass_hash", encoded).apply();
+            putString(ctx, "admin_pass_hash", hashWithPbkdf2(password.trim(), salt));
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -210,7 +270,7 @@ public final class VaultSecurity {
     }
 
     public static boolean verifyAdminPassword(Context ctx, String input) {
-        String stored = prefs(ctx).getString("admin_pass_hash", "");
+        String stored = readConfig(ctx).optString("admin_pass_hash", "");
         if (stored.isEmpty()) return false;
         return verifyPbkdf2(input != null ? input.trim() : "", stored);
     }
@@ -265,7 +325,7 @@ public final class VaultSecurity {
 
     public static List<String[]> loadVaultNotes(Context ctx) {
         List<String[]> out = new ArrayList<>();
-        String enc = prefs(ctx).getString("vault_notes_gcm", "");
+        String enc = readConfig(ctx).optString("vault_notes_gcm", "");
         if (enc.isEmpty()) return out;
         try {
             String json = decryptString(enc);
@@ -288,8 +348,7 @@ public final class VaultSecurity {
                 o.put("body", pair[1]);
                 arr.put(o);
             }
-            String enc = encryptString(arr.toString());
-            prefs(ctx).edit().putString("vault_notes_gcm", enc).apply();
+            putString(ctx, "vault_notes_gcm", encryptString(arr.toString()));
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -301,34 +360,40 @@ public final class VaultSecurity {
     // -------------------------------------------------------------------------
 
     public static boolean isGuardEnabled(Context ctx) {
-        return prefs(ctx).getBoolean("guard_enabled", false);
+        return readConfig(ctx).optBoolean("guard_enabled", false);
     }
 
     public static void setGuardEnabled(Context ctx, boolean enabled) {
-        prefs(ctx).edit().putBoolean("guard_enabled", enabled).apply();
+        putBoolean(ctx, "guard_enabled", enabled);
         syncGateConfigToProvider(ctx);
     }
 
     public static String getGuardMode(Context ctx) {
-        return prefs(ctx).getString("guard_mode", VaultStateProvider.MODE_SELECTED);
+        return readConfig(ctx).optString("guard_mode", VaultStateProvider.MODE_SELECTED);
     }
 
     public static void setGuardMode(Context ctx, String mode) {
-        prefs(ctx).edit().putString("guard_mode", mode).apply();
+        putString(ctx, "guard_mode", mode);
         syncGateConfigToProvider(ctx);
     }
 
     public static Set<String> getProtectedPackages(Context ctx) {
-        Set<String> stored = prefs(ctx).getStringSet("protected_pkgs", null);
-        return stored == null ? new HashSet<>() : new HashSet<>(stored);
+        Set<String> out = new HashSet<>();
+        String csv = readConfig(ctx).optString("protected_pkgs", "");
+        if (!csv.isEmpty()) {
+            for (String s : csv.split(",")) {
+                String t = s.trim();
+                if (!t.isEmpty()) out.add(t);
+            }
+        }
+        return out;
     }
 
     public static void setProtectedPackages(Context ctx, Set<String> pkgs) {
-        prefs(ctx).edit().putStringSet("protected_pkgs", new HashSet<>(pkgs)).apply();
+        putString(ctx, "protected_pkgs", joinCsv(pkgs));
         syncGateConfigToProvider(ctx);
     }
 
-    /** Discovers the active device's default HOME launcher(s) and default IME dynamically for OEM safety. */
     public static Set<String> detectDynamicSafePackages(Context ctx) {
         Set<String> safe = new LinkedHashSet<>();
         safe.add(ctx.getPackageName());
@@ -407,7 +472,7 @@ public final class VaultSecurity {
     }
 
     // -------------------------------------------------------------------------
-    // Physical NFC Key Binding (Salted SHA-256)
+    // Physical NFC Key Binding (Salted PBKDF2-HMAC-SHA256)
     // -------------------------------------------------------------------------
 
     public static boolean bindNfcUid(Context ctx, String uidHex) {
@@ -415,8 +480,7 @@ public final class VaultSecurity {
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            String encoded = hashWithPbkdf2("NFC:" + uidHex.toUpperCase(), salt);
-            prefs(ctx).edit().putString("nfc_uid_hash", encoded).apply();
+            putString(ctx, "nfc_uid_hash", hashWithPbkdf2("NFC:" + uidHex.toUpperCase(), salt));
             return true;
         } catch (Throwable ignored) {
             return false;
@@ -424,21 +488,21 @@ public final class VaultSecurity {
     }
 
     public static void clearBoundNfc(Context ctx) {
-        prefs(ctx).edit().remove("nfc_uid_hash").apply();
+        putString(ctx, "nfc_uid_hash", null);
     }
 
     public static boolean hasBoundNfc(Context ctx) {
-        return !prefs(ctx).getString("nfc_uid_hash", "").isEmpty();
+        return !readConfig(ctx).optString("nfc_uid_hash", "").isEmpty();
     }
 
     public static boolean matchesBoundNfc(Context ctx, String uidHex) {
-        String stored = prefs(ctx).getString("nfc_uid_hash", "");
+        String stored = readConfig(ctx).optString("nfc_uid_hash", "");
         if (stored.isEmpty() || uidHex == null) return false;
         return verifyPbkdf2("NFC:" + uidHex.toUpperCase(), stored);
     }
 
     // -------------------------------------------------------------------------
-    // Wallpaper, Haptics, Device Owner, Audit Log & Telemetry
+    // Wallpaper, Haptics, Device Owner, Audit Log & SELinux-Clean Telemetry
     // -------------------------------------------------------------------------
 
     public static boolean applyMinimalistWallpapers(Context ctx) {
@@ -522,15 +586,6 @@ public final class VaultSecurity {
         }
     }
 
-    private static String readFirstLine(String path) {
-        try (BufferedReader br = new BufferedReader(new FileReader(path))) {
-            String line = br.readLine();
-            return line != null ? line.trim() : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
     public static String collectTelemetrySummary(Context ctx) {
         String kernel = "Unknown";
         try {
@@ -539,25 +594,32 @@ public final class VaultSecurity {
         }
         String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "unknown";
-        String zram = readFirstLine("/sys/block/zram0/comp_algorithm");
-        String batCap = readFirstLine("/sys/class/power_supply/battery/capacity");
-        String batTemp = readFirstLine("/sys/class/power_supply/battery/temp");
-        String tempStr = "N/A";
-        if (batTemp != null) {
-            try {
-                tempStr = String.format("%.1f°C", Integer.parseInt(batTemp) / 10.0f);
-            } catch (Throwable ignored) {
+
+        String batStr = "N/A";
+        try {
+            Intent bat = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int lvl = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scl = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                int tmp = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                int st = bat.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                int pct = (lvl >= 0 && scl > 0) ? (lvl * 100 / scl) : -1;
+                String stStr = (st == BatteryManager.BATTERY_STATUS_CHARGING) ? "Charging"
+                        : (st == BatteryManager.BATTERY_STATUS_NOT_CHARGING ? "Paused/Guard" : "Idle");
+                batStr = (pct >= 0 ? pct + "%" : "N/A")
+                        + (tmp > 0 ? String.format(" · %.1f°C", tmp / 10.0f) : "")
+                        + " (" + stStr + ")";
             }
+        } catch (Throwable ignored) {
         }
+
         StringBuilder sb = new StringBuilder();
         sb.append("Device   : ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
                 .append(" (").append(Build.DEVICE).append(")\n");
         sb.append("Android  : ").append(Build.VERSION.RELEASE)
                 .append(" (API ").append(Build.VERSION.SDK_INT).append(" · ").append(abi).append(")\n");
         sb.append("Kernel   : ").append(kernel).append("\n");
-        sb.append("ZRAM     : ").append(zram != null ? zram : "Root query (`lbd-kernel-tune status`)").append("\n");
-        sb.append("Battery  : ").append(batCap != null ? batCap + "%" : "N/A")
-                .append(" · Temp ").append(tempStr).append("\n");
+        sb.append("Battery  : ").append(batStr).append("\n");
         sb.append("Admin DO : ").append(isDeviceOwner(ctx) ? "Active" : "Not provisioned");
         return sb.toString();
     }

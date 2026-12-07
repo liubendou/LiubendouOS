@@ -78,7 +78,7 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!"android".equals(lpparam.packageName)) {
+        if (!"android".equals(lpparam.packageName) && !"system".equals(lpparam.packageName)) {
             return;
         }
         try {

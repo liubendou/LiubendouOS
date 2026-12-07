@@ -3,20 +3,26 @@ package com.liubendou.vault;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 
+import org.json.JSONObject;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Set;
 
 /**
  * Dedicated cross-process state IPC provider (ContentProvider.call).
  * - Avoids Android 12+ Settings.Global @Readable restrictions.
- * - Fully compliant with SELinux Enforcing (zero /data/local/tmp files).
+ * - Persists state as JSON inside getFilesDir() (immune to LSPosed 2.x New XSharedPreferences
+ *   /data/misc/apexdata SharedPreferences redirection under SELinux Enforcing).
  * - Strictly allows only self UID, SYSTEM_UID (1000), ROOT_UID (0), and SHELL_UID (2000).
  */
 public class VaultStateProvider extends ContentProvider {
@@ -37,6 +43,7 @@ public class VaultStateProvider extends ContentProvider {
     public static final String MODE_SELECTED = "selected";
     public static final String MODE_ALL      = "all";
 
+    private static final Object STATE_LOCK = new Object();
     private static volatile boolean lsposedActive = false;
     private static volatile String approvedPkg = "";
     private static volatile long approvedExpireMs = 0L;
@@ -57,14 +64,50 @@ public class VaultStateProvider extends ContentProvider {
                 || uid == Process.SHELL_UID;
     }
 
-    private SharedPreferences getSafePrefs() {
+    private File getStateFile() {
         Context ctx = getContext();
         if (ctx == null) return null;
         try {
             Context dce = ctx.createDeviceProtectedStorageContext();
-            return dce.getSharedPreferences(VaultSecurity.PREFS_STATE, Context.MODE_PRIVATE);
+            File dir = dce.getFilesDir();
+            if (dir != null && (dir.exists() || dir.mkdirs())) {
+                return new File(dir, "vault_gate_state.json");
+            }
         } catch (Throwable ignored) {
-            return ctx.getSharedPreferences(VaultSecurity.PREFS_STATE, Context.MODE_PRIVATE);
+        }
+        File dir = ctx.getFilesDir();
+        return dir != null ? new File(dir, "vault_gate_state.json") : null;
+    }
+
+    private JSONObject readState() {
+        synchronized (STATE_LOCK) {
+            File f = getStateFile();
+            if (f == null || !f.isFile()) return new JSONObject();
+            try (FileInputStream fis = new FileInputStream(f)) {
+                byte[] buf = new byte[(int) Math.min(f.length(), 65536)];
+                int n = fis.read(buf);
+                if (n > 0) {
+                    return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
+                }
+            } catch (Throwable ignored) {
+            }
+            return new JSONObject();
+        }
+    }
+
+    private void writeState(JSONObject obj) {
+        synchronized (STATE_LOCK) {
+            File f = getStateFile();
+            if (f == null) return;
+            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                fos.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+                fos.getFD().sync();
+            } catch (Throwable ignored) {
+                return;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            tmp.renameTo(f);
         }
     }
 
@@ -92,17 +135,17 @@ public class VaultStateProvider extends ContentProvider {
                 if (Binder.getCallingUid() == Process.SYSTEM_UID) {
                     lsposedActive = true;
                 }
-                SharedPreferences sp = getSafePrefs();
-                boolean enabled = sp != null && sp.getBoolean("guard_enabled", false);
-                String mode = (sp != null) ? sp.getString("guard_mode", MODE_SELECTED) : MODE_SELECTED;
+                JSONObject st = readState();
+                boolean enabled = st.optBoolean("guard_enabled", false);
+                String mode = st.optString("guard_mode", MODE_SELECTED);
 
                 boolean allow = !enabled;
                 if (!allow && arg != null && !arg.isEmpty()) {
-                    Set<String> dynWhite = parseCsv(sp != null ? sp.getString("dynamic_whitelist", "") : "");
+                    Set<String> dynWhite = parseCsv(st.optString("dynamic_whitelist", ""));
                     if (dynWhite.contains(arg)) {
                         allow = true;
                     } else if (MODE_SELECTED.equals(mode)) {
-                        Set<String> guarded = parseCsv(sp != null ? sp.getString("protected_pkgs", "") : "");
+                        Set<String> guarded = parseCsv(st.optString("protected_pkgs", ""));
                         if (!guarded.contains(arg)) {
                             allow = true;
                         }
@@ -118,22 +161,24 @@ public class VaultStateProvider extends ContentProvider {
             }
 
             case METHOD_SET_GATE_CONFIG: {
-                SharedPreferences sp = getSafePrefs();
-                if (sp != null && extras != null) {
-                    SharedPreferences.Editor ed = sp.edit();
-                    if (extras.containsKey("enabled")) {
-                        ed.putBoolean("guard_enabled", extras.getBoolean("enabled", false));
+                if (extras != null) {
+                    JSONObject st = readState();
+                    try {
+                        if (extras.containsKey("enabled")) {
+                            st.put("guard_enabled", extras.getBoolean("enabled", false));
+                        }
+                        if (extras.containsKey("mode")) {
+                            st.put("guard_mode", extras.getString("mode", MODE_SELECTED));
+                        }
+                        if (extras.containsKey("protected_pkgs")) {
+                            st.put("protected_pkgs", extras.getString("protected_pkgs", ""));
+                        }
+                        if (extras.containsKey("dynamic_whitelist")) {
+                            st.put("dynamic_whitelist", extras.getString("dynamic_whitelist", ""));
+                        }
+                        writeState(st);
+                    } catch (Throwable ignored) {
                     }
-                    if (extras.containsKey("mode")) {
-                        ed.putString("guard_mode", extras.getString("mode", MODE_SELECTED));
-                    }
-                    if (extras.containsKey("protected_pkgs")) {
-                        ed.putString("protected_pkgs", extras.getString("protected_pkgs", ""));
-                    }
-                    if (extras.containsKey("dynamic_whitelist")) {
-                        ed.putString("dynamic_whitelist", extras.getString("dynamic_whitelist", ""));
-                    }
-                    ed.apply();
                 }
                 out.putBoolean("ok", true);
                 break;
@@ -150,10 +195,10 @@ public class VaultStateProvider extends ContentProvider {
             }
 
             case METHOD_GET_STATUS: {
-                SharedPreferences sp = getSafePrefs();
+                JSONObject st = readState();
                 out.putBoolean("lsposed_active", lsposedActive);
-                out.putBoolean("enabled", sp != null && sp.getBoolean("guard_enabled", false));
-                out.putString("mode", sp != null ? sp.getString("guard_mode", MODE_SELECTED) : MODE_SELECTED);
+                out.putBoolean("enabled", st.optBoolean("guard_enabled", false));
+                out.putString("mode", st.optString("guard_mode", MODE_SELECTED));
                 break;
             }
 

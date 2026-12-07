@@ -100,7 +100,7 @@ PKG="com.liubendou.vault"
 APK_SRC="$MODDIR/assets/LiubendouVault.apk"
 if [ -f "$APK_SRC" ]; then
     CUR_VER="$(dumpsys package "$PKG" 2>/dev/null | awk -F= '/versionCode=/{print $2; exit}' | awk '{print $1}')"
-    if [ -z "$CUR_VER" ] || [ "$CUR_VER" -lt 211 ] 2>/dev/null; then
+    if [ -z "$CUR_VER" ] || [ "$CUR_VER" -lt 212 ] 2>/dev/null; then
         pm install -r "$APK_SRC" >/dev/null 2>&1
     fi
 fi
