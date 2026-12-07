@@ -107,6 +107,7 @@ fi
 pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null
 appops set "$PKG" ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null
 appops set "$PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null
+settings put secure show_ime_with_hard_keyboard 1 2>/dev/null
 am start-foreground-service -n "$PKG/.VaultBackgroundService" >/dev/null 2>&1
 
 # 6. Universal Multi-OEM Battery Charging Control (auto-probes vendor sysfs nodes)
