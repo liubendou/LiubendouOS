@@ -53,7 +53,7 @@ if [ "${ZRAM_TUNE_ENABLE:-1}" = "1" ] && [ -d /sys/block/zram0 ]; then
         w /sys/block/zram0/comp_algorithm "$TARGET_ALG"
         w /sys/block/zram0/disksize "$ZRAM_BYTES"
         mkswap /dev/block/zram0 >/dev/null 2>&1
-        swapon /dev/block/zram0 -p 32758 >/dev/null 2>&1
+        swapon -p 100 /dev/block/zram0 >/dev/null 2>&1 || swapon /dev/block/zram0 >/dev/null 2>&1
     fi
 fi
 

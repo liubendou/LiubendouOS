@@ -12,7 +12,7 @@ MODEL="$(getprop ro.product.model)"
 ARCH="$(getprop ro.product.cpu.abi)"
 
 ui_print "===================================================="
-ui_print "  L I U B E N D O U   O S   v2.1.0  (Open Source)"
+ui_print "  L I U B E N D O U   O S   v2.1.1  (Open Source)"
 ui_print "===================================================="
 ui_print "- Device : ${MODEL:-Unknown} (${DEV:-generic})"
 ui_print "- Android: API ${API:-unknown} | ABI: ${ARCH:-unknown}"
@@ -65,7 +65,7 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/action.sh" 0 0 0755
 set_perm "$MODPATH/system/bin/lbd-kernel-tune" 0 0 0755
 set_perm "$MODPATH/system/bin/lbd-shell-sandbox" 0 0 0755
-set_perm "$MODPATH/system/priv-app/LiubendouVault/LiubendouVault.apk" 0 0 0644
+set_perm "$MODPATH/assets/LiubendouVault.apk" 0 0 0644
 
 ui_print "----------------------------------------------------"
 ui_print "  Config file: /data/adb/liubendou/config.conf"

@@ -18,7 +18,7 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
 BUILD_DIR = REPO_ROOT / "build" / "apk"
 DIST_DIR = REPO_ROOT / "dist"
-MODULE_APK = REPO_ROOT / "module" / "system" / "priv-app" / "LiubendouVault" / "LiubendouVault.apk"
+MODULE_APK = REPO_ROOT / "module" / "assets" / "LiubendouVault.apk"
 DIST_APK = DIST_DIR / "LiubendouVault.apk"
 
 sys.path.insert(0, str(REPO_ROOT / "tools"))
