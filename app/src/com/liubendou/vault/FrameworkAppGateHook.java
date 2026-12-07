@@ -3,13 +3,13 @@ package com.liubendou.vault;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Bundle;
 
 import java.lang.reflect.Field;
-import java.util.Arrays;
-import java.util.HashSet;
-import java.util.Set;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -19,62 +19,19 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /**
  * Universal LSPosed / Xposed Framework App Gate Hook (Android 10 - Android 16).
- * - Queries VaultStateProvider via ContentResolver.call() (SELinux Enforcing safe, no Settings.Global keys).
- * - Uses 2-second per-package micro-cache to eliminate redundant Binder IPC during internal screen transitions.
- * - Broad multi-OEM whitelist prevents accidental lockout on Pixel, Xiaomi, Samsung, OnePlus, OPPO, Vivo, Nothing, etc.
+ * - Exact-match whitelist only (via GatePolicy + dynamic whitelist synced in VaultStateProvider).
+ * - Resolves both explicit and implicit cross-app intents (launcher, ACTION_VIEW, share, in-task).
+ * - Passes only a single-use cryptographic launch_token to AppGateActivity (never forwards raw Intents).
+ * - Documented availability tradeoff: fails open during early boot before VaultStateProvider mounts.
  */
 public class FrameworkAppGateHook implements IXposedHookLoadPackage {
 
-    private static final String SELF_PKG = "com.liubendou.vault";
+    private static final String SELF_PKG = GatePolicy.SELF_PKG;
     private static final Uri STATE_URI = Uri.parse("content://com.liubendou.vault.state");
 
     private static volatile String cachedAllowPkg = "";
     private static volatile long cachedAllowExpire = 0L;
-
-    private static final Set<String> HARD_WHITELIST = new HashSet<>(Arrays.asList(
-            SELF_PKG,
-            "android",
-            "com.android.systemui",
-            "com.android.settings",
-            "com.android.phone",
-            "com.android.incallui",
-            "com.android.dialer",
-            "com.google.android.dialer",
-            "com.samsung.android.incallui",
-            "com.samsung.android.dialer",
-            "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller",
-            "com.android.packageinstaller",
-            "com.google.android.packageinstaller",
-            "com.android.launcher",
-            "com.android.launcher3",
-            "com.google.android.apps.nexuslauncher",
-            "com.miui.home",
-            "com.mi.android.globallauncher",
-            "com.sec.android.app.launcher",
-            "com.oppo.launcher",
-            "com.oplus.launcher",
-            "com.oneplus.launcher",
-            "com.bbk.launcher2",
-            "com.huawei.android.launcher",
-            "com.hihonor.android.launcher",
-            "com.nothing.launcher",
-            "com.motorola.launcher3",
-            "com.sonymobile.home",
-            "com.teslacoilsw.launcher",
-            "app.lawnchair",
-            "bitpit.launcher",
-            "com.android.inputmethod.latin",
-            "com.google.android.inputmethod.latin",
-            "com.samsung.android.honeyboard",
-            "com.sohu.inputmethod.sogou",
-            "com.baidu.input",
-            "com.iflytek.inputmethod",
-            "com.tencent.wetype",
-            "com.touchtype.swiftkey",
-            "dev.patrickgold.florisboard",
-            "org.fcitx.fcitx5.android"
-    ));
+    private static volatile long lastErrorLogMs = 0L;
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
@@ -106,7 +63,7 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
                     Context sysCtx = extractSystemContext(param.thisObject);
                     for (int i = 0; i < param.args.length; i++) {
                         if (param.args[i] instanceof Intent) {
-                            Intent redirected = maybeBuildGateIntent(sysCtx, (Intent) param.args[i]);
+                            Intent redirected = maybeBuildGateIntent(sysCtx, (Intent) param.args[i], null, null);
                             if (redirected != null) {
                                 param.args[i] = redirected;
                             }
@@ -116,9 +73,17 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
                 }
             });
 
-            XposedBridge.log("LiubendouVault: ActivityStarter hook active via ContentProvider IPC.");
+            XposedBridge.log("LiubendouVault: ActivityStarter hook active via authenticated ContentProvider IPC.");
         } catch (Throwable t) {
             XposedBridge.log(t);
+        }
+    }
+
+    private static void logRateLimited(String msg, Throwable t) {
+        long now = System.currentTimeMillis();
+        if (now - lastErrorLogMs > 10_000L) {
+            lastErrorLogMs = now;
+            XposedBridge.log("LiubendouVault: " + msg + (t != null ? (" (" + t.getClass().getSimpleName() + ": " + t.getMessage() + ")") : ""));
         }
     }
 
@@ -129,12 +94,37 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
             Object val = intentField.get(req);
             if (!(val instanceof Intent)) return;
 
-            Intent redirected = maybeBuildGateIntent(sysCtx, (Intent) val);
+            String callingPkg = extractStringField(req, "callingPackage");
+            String resolvedActivityPkg = extractActivityInfoPkg(req);
+
+            Intent redirected = maybeBuildGateIntent(sysCtx, (Intent) val, callingPkg, resolvedActivityPkg);
             if (redirected != null) {
                 intentField.set(req, redirected);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            logRateLimited("handleRequestObject failed", t);
         }
+    }
+
+    private static String extractStringField(Object obj, String name) {
+        try {
+            Object v = XposedHelpers.getObjectField(obj, name);
+            return (v instanceof String) ? (String) v : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String extractActivityInfoPkg(Object req) {
+        try {
+            Object ai = XposedHelpers.getObjectField(req, "activityInfo");
+            if (ai instanceof ActivityInfo) {
+                return ((ActivityInfo) ai).packageName;
+            }
+        } catch (Throwable t) {
+            // Optional field across AOSP versions
+        }
+        return null;
     }
 
     private static Field findIntentField(Class<?> cls) {
@@ -142,7 +132,8 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
             Field f = cls.getDeclaredField("intent");
             f.setAccessible(true);
             if (Intent.class.isAssignableFrom(f.getType())) return f;
-        } catch (Throwable ignored) {
+        } catch (NoSuchFieldException e) {
+            // Fall through to superclass scan
         }
         Class<?> cur = cls;
         while (cur != null && cur != Object.class) {
@@ -165,7 +156,8 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
                 Object ctx = XposedHelpers.getObjectField(svc, "mContext");
                 if (ctx instanceof Context) return (Context) ctx;
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            // Try Android 10 mSupervisor path below
         }
         try {
             Object sup = XposedHelpers.getObjectField(activityStarter, "mSupervisor");
@@ -176,69 +168,82 @@ public class FrameworkAppGateHook implements IXposedHookLoadPackage {
                     if (ctx instanceof Context) return (Context) ctx;
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            logRateLimited("Unable to resolve system_server Context", t);
         }
         return null;
     }
 
-    private static Intent maybeBuildGateIntent(Context sysCtx, Intent origIntent) {
-        String targetPkg = resolveTargetPackage(origIntent);
-        if (targetPkg == null || isWhitelisted(targetPkg)) {
+    private static Intent maybeBuildGateIntent(
+            Context sysCtx, Intent origIntent, String callingPkg, String resolvedActivityPkg) {
+        String targetPkg = resolveTargetPackage(sysCtx, origIntent, resolvedActivityPkg);
+        boolean isLauncherIntent = Intent.ACTION_MAIN.equals(origIntent.getAction())
+                && origIntent.hasCategory(Intent.CATEGORY_LAUNCHER);
+        boolean hasExplicitComponent = origIntent.getComponent() != null;
+
+        if (!GatePolicy.shouldInterceptTransition(
+                callingPkg, targetPkg, isLauncherIntent, hasExplicitComponent, null)) {
             return null;
         }
-        if (!shouldInterceptIntent(origIntent)) {
-            return null;
-        }
+
         if (targetPkg.equals(cachedAllowPkg) && System.currentTimeMillis() < cachedAllowExpire) {
             return null;
         }
-        if (queryAllowFromProvider(sysCtx, targetPkg)) {
+
+        Bundle gateRes = queryGateFromProvider(sysCtx, targetPkg);
+        if (gateRes == null || gateRes.getBoolean("allow", true)) {
             cachedAllowPkg = targetPkg;
             cachedAllowExpire = System.currentTimeMillis() + 2000L;
+            return null;
+        }
+
+        String launchToken = gateRes.getString("launch_token", null);
+        if (launchToken == null || launchToken.isEmpty()) {
+            logRateLimited("Provider denied package without launch token: " + targetPkg, null);
             return null;
         }
 
         Intent gateIntent = new Intent();
         gateIntent.setComponent(new ComponentName(SELF_PKG, SELF_PKG + ".AppGateActivity"));
         gateIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        gateIntent.putExtra(AppGateActivity.EXTRA_TARGET_PKG, targetPkg);
-        gateIntent.putExtra(AppGateActivity.EXTRA_ORIGINAL_INTENT, new Intent(origIntent));
+        gateIntent.putExtra(AppGateActivity.EXTRA_LAUNCH_TOKEN, launchToken);
         return gateIntent;
     }
 
-    private static String resolveTargetPackage(Intent intent) {
+    private static String resolveTargetPackage(Context sysCtx, Intent intent, String resolvedActivityPkg) {
         if (intent.getComponent() != null) {
             return intent.getComponent().getPackageName();
         }
-        return intent.getPackage();
-    }
-
-    private static boolean shouldInterceptIntent(Intent intent) {
-        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
-            return true;
+        if (intent.getPackage() != null && !intent.getPackage().isEmpty()) {
+            return intent.getPackage();
         }
-        return intent.getComponent() != null && (intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0;
-    }
-
-    private static boolean isWhitelisted(String pkg) {
-        return HARD_WHITELIST.contains(pkg)
-                || pkg.contains("inputmethod")
-                || pkg.contains("keyboard")
-                || pkg.contains("launcher")
-                || pkg.contains("systemui");
-    }
-
-    private static boolean queryAllowFromProvider(Context sysCtx, String targetPkg) {
-        if (sysCtx == null) return true;
-        try {
-            Bundle res = sysCtx.getContentResolver().call(STATE_URI, "check_gate", targetPkg, null);
-            if (res != null) {
-                return res.getBoolean("allow", true);
+        if (resolvedActivityPkg != null && !resolvedActivityPkg.isEmpty()) {
+            return resolvedActivityPkg;
+        }
+        if (sysCtx != null) {
+            try {
+                PackageManager pm = sysCtx.getPackageManager();
+                if (pm != null) {
+                    ResolveInfo ri = pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY);
+                    if (ri != null && ri.activityInfo != null) {
+                        return ri.activityInfo.packageName;
+                    }
+                }
+            } catch (Throwable t) {
+                logRateLimited("Implicit intent resolution failed", t);
             }
-        } catch (Throwable ignored) {
-            // Fail-open during early boot before ContentProvider is mounted
-            return true;
         }
-        return true;
+        return null;
+    }
+
+    private static Bundle queryGateFromProvider(Context sysCtx, String targetPkg) {
+        if (sysCtx == null) return null;
+        try {
+            return sysCtx.getContentResolver().call(STATE_URI, GatePolicy.METHOD_CHECK_GATE, targetPkg, null);
+        } catch (Throwable t) {
+            // Documented fail-open behavior before VaultStateProvider is ready during early boot
+            logRateLimited("VaultStateProvider query failed (early boot / fail-open)", t);
+            return null;
+        }
     }
 }

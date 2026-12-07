@@ -23,7 +23,7 @@ PROTOCOL_VERSION = "2024-11-05"
 TOOLS = [
     {
         "name": "run_repo_benchmarks",
-        "description": "Run reproducible LiubendouOS verification benchmarks (APK/DEX/ZIP footprint, POSIX sh lint, RFC 7845 Ogg Opus decode, OEM battery node count) and return structured JSON.",
+        "description": "Run reproducible LiubendouOS verification checks (APK/DEX/ZIP footprint, parsed Manifest/aapt2 permissions, sh -n syntax, RFC 7845 Ogg Opus decode, static security assertions) and return structured JSON.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -137,7 +137,7 @@ def main() -> int:
                 "result": {
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "liubendou-os-mcp", "version": "2.1.0"},
+                    "serverInfo": {"name": "liubendou-os-mcp", "version": "2.3.0"},
                 },
             })
         elif method == "notifications/initialized":

@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -29,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -36,6 +38,8 @@ import java.util.Set;
  * 100% open-source, multi-device compatible (Android 8 - Android 16, phones/foldables/tablets).
  */
 public class MainActivity extends Activity {
+
+    private static final String TAG = "LbdMainActivity";
 
     private NfcAdapter nfcAdapter;
     private PendingIntent nfcPendingIntent;
@@ -74,7 +78,8 @@ public class MainActivity extends Activity {
             } else {
                 startService(svc);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to start VaultBackgroundService", t);
         }
     }
 
@@ -215,7 +220,7 @@ public class MainActivity extends Activity {
             statusBadgeTv.setTextColor(Color.parseColor("#F59E0B"));
         } else if (enabled) {
             stateText = lsposed
-                    ? "● GUARD ACTIVE · LSPosed Zero-Latency Hook"
+                    ? "● GUARD ACTIVE · LSPosed Pre-Launch Hook"
                     : "● GUARD ACTIVE · Accessibility Fallback Mode";
             statusBadgeTv.setTextColor(Color.parseColor("#34D399"));
         } else {
@@ -240,8 +245,8 @@ public class MainActivity extends Activity {
             btnNfcBind.setEnabled(true);
             btnNfcBind.setAlpha(1.0f);
             btnNfcBind.setText(VaultSecurity.hasBoundNfc(this)
-                    ? "NFC Hardware Key: Bound (Tap to Rebind or Clear)"
-                    : "Bind Physical NFC Hardware Key");
+                    ? "NFC 2FA Second Factor: Bound (Tap to Rebind or Clear)"
+                    : "Bind Physical NFC Tag (2FA Second Factor)");
         }
     }
 
@@ -251,17 +256,43 @@ public class MainActivity extends Activity {
             showCredentialsDialog();
             return;
         }
+        long remMs = VaultSecurity.getRemainingLockoutMs(this);
+        if (remMs > 0L) {
+            long sec = (remMs + 999L) / 1000L;
+            Toast.makeText(this,
+                    String.format(Locale.US, "Locked out after failed attempts. Retry in %ds.", sec),
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         EditText et = new EditText(this);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        et.setHint("Admin Password");
+        et.setHint("Admin Master Password");
         new AlertDialog.Builder(this)
                 .setTitle("Admin Verification")
                 .setView(et)
                 .setPositiveButton("Verify", (d, w) -> {
+                    long curRem = VaultSecurity.getRemainingLockoutMs(this);
+                    if (curRem > 0L) {
+                        Toast.makeText(this,
+                                String.format(Locale.US, "Locked out. Retry in %ds.", (curRem + 999L) / 1000L),
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     if (VaultSecurity.verifyAdminPassword(this, et.getText().toString())) {
+                        VaultSecurity.resetAuthFailures(this);
                         action.run();
                     } else {
-                        Toast.makeText(this, "Incorrect Admin Password.", Toast.LENGTH_SHORT).show();
+                        long lockMs = VaultSecurity.recordAuthFailure(this, "AdminDialog");
+                        if (lockMs > 0L) {
+                            Toast.makeText(this,
+                                    String.format(Locale.US, "Incorrect Admin Password. Locked for %ds.", lockMs / 1000L),
+                                    Toast.LENGTH_LONG).show();
+                        } else {
+                            int fails = VaultSecurity.getConsecutiveAuthFailures(this);
+                            Toast.makeText(this,
+                                    String.format(Locale.US, "Incorrect Admin Password (%d/5 before lockout).", fails),
+                                    Toast.LENGTH_SHORT).show();
+                        }
                     }
                 })
                 .setNegativeButton("Cancel", null)
@@ -276,23 +307,26 @@ public class MainActivity extends Activity {
 
             EditText gateEt = new EditText(this);
             gateEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            gateEt.setHint("App Gate Passphrase (min 4 chars)");
+            gateEt.setHint("App Gate Passphrase (min " + GatePolicy.MIN_GATE_PASSPHRASE_LEN + " chars)");
             box.addView(gateEt);
 
             EditText adminEt = new EditText(this);
             adminEt.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            adminEt.setHint("Admin Master Password (min 6 chars)");
+            adminEt.setHint("Admin Master Password (min " + GatePolicy.MIN_ADMIN_PASSWORD_LEN + " chars)");
             box.addView(adminEt);
 
             new AlertDialog.Builder(this)
                     .setTitle("Configure Credentials")
-                    .setMessage("Stored locally using salted PBKDF2-HMAC-SHA256 (120,000 iterations).")
+                    .setMessage("Stored locally using salted PBKDF2-HMAC-SHA256 (120,000 iterations) with exponential brute-force lockout.")
                     .setView(box)
                     .setPositiveButton("Save", (d, w) -> {
                         String g = gateEt.getText().toString().trim();
                         String a = adminEt.getText().toString().trim();
-                        if (g.length() < 4 || a.length() < 6) {
-                            Toast.makeText(this, "Passphrase >= 4 chars and Admin >= 6 chars required.", Toast.LENGTH_LONG).show();
+                        if (!GatePolicy.isValidGatePassphrase(g) || !GatePolicy.isValidAdminPassword(a)) {
+                            Toast.makeText(this,
+                                    "Passphrase >= " + GatePolicy.MIN_GATE_PASSPHRASE_LEN
+                                            + " chars and Admin >= " + GatePolicy.MIN_ADMIN_PASSWORD_LEN + " chars required.",
+                                    Toast.LENGTH_LONG).show();
                             return;
                         }
                         boolean ok1 = VaultSecurity.setGatePassphrase(this, g);
@@ -508,7 +542,8 @@ public class MainActivity extends Activity {
         if (nfcAdapter != null && nfcPendingIntent != null) {
             try {
                 nfcAdapter.enableForegroundDispatch(this, nfcPendingIntent, null, null);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to enable NFC foreground dispatch", t);
             }
         }
         refreshUi();
@@ -520,7 +555,8 @@ public class MainActivity extends Activity {
         if (nfcAdapter != null) {
             try {
                 nfcAdapter.disableForegroundDispatch(this);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to disable NFC foreground dispatch", t);
             }
         }
     }
@@ -536,18 +572,21 @@ public class MainActivity extends Activity {
         Tag tag = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
         if (tag == null || tag.getId() == null) return;
         StringBuilder sb = new StringBuilder();
-        for (byte b : tag.getId()) sb.append(String.format("%02X", b & 0xFF));
+        for (byte b : tag.getId()) sb.append(String.format(Locale.US, "%02X", b & 0xFF));
         String uidHex = sb.toString();
 
         if (waitingNfcBind) {
             waitingNfcBind = false;
             boolean ok = VaultSecurity.bindNfcUid(this, uidHex);
             VaultSecurity.vibrateSubtleConfirm(this);
-            Toast.makeText(this, ok ? "Bound NFC key (" + uidHex + ")" : "NFC bind failed.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, ok
+                    ? "Bound NFC 2FA tag (" + uidHex + "). Passphrase + NFC now required on App Gate."
+                    : "NFC bind failed.", Toast.LENGTH_LONG).show();
             refreshUi();
         } else if (VaultSecurity.matchesBoundNfc(this, uidHex)) {
             VaultSecurity.vibrateSubtleConfirm(this);
-            showEncryptedNotesDialog();
+            Toast.makeText(this, "NFC presence verified — enter Admin Password to open vault.", Toast.LENGTH_SHORT).show();
+            requireAdminThen(this::showEncryptedNotesDialog);
         }
     }
 

@@ -1,6 +1,6 @@
 id=liubendou_os_universal
 name=LiubendouOS Universal Hardening & Minimalist Suite
-version=v2.2.0
-versionCode=20260710
+version=v2.3.0
+versionCode=20260711
 author=LIUBENDOU (Open Source)
 description=Universal Android 8-16 hardening, multi-SoC kernel/ZRAM/battery-guard tuner, Swiss-minimalist bootanimation & Ogg Opus UI audio, and LiubendouVault (LSPosed/Accessibility App Gate + Hardware AES-256-GCM Vault). Compatible with Magisk, KernelSU, and APatch.

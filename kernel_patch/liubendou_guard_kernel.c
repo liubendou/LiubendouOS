@@ -1,13 +1,20 @@
 /*
- * liubendou_guard_kernel.c - LiubendouOS Generic Hardened Kernel Module
+ * liubendou_guard_kernel.c - LiubendouOS Optional Hardened Kernel Guard Module
  * Compatible with Linux 4.4 through 6.12+ (arm64, arm, x86_64, Android GKI).
  *
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Provides:
  *   - /proc/liubendou_guard : read-only guard telemetry node
- *   - /dev/lbd_guard        : write-only admin secret unlock node (constant-time SHA-256)
- *   - liubendou_should_block_flash_reboot() : optional kernel reboot hook symbol
+ *   - /dev/lbd_guard        : root-only (0200, CAP_SYS_ADMIN) write-only admin unlock node
+ *                             with constant-time SHA-256 verification, strict length validation
+ *                             (rejects oversized input with -EINVAL; never truncates), and
+ *                             monotonic exponential brute-force lockout.
+ *   - liubendou_should_block_flash_reboot() : exported GPL helper symbol for optional
+ *                             in-tree kernel/reboot.c integration (see reboot_hook.patch).
+ *                             NOTE: Flashing the Magisk/KSU ZIP alone does NOT activate this
+ *                             reboot hook; custom kernel builders must wire the call into
+ *                             kernel/reboot.c.
  *
  * Generate your own `lbd_secret.h` before compiling:
  *   python3 tools/gen_kernel_secret_header.py
@@ -26,6 +33,8 @@
 #include <linux/timekeeping.h>
 #include <linux/reboot.h>
 #include <linux/atomic.h>
+#include <linux/mutex.h>
+#include <linux/capability.h>
 #include <linux/string.h>
 #include <crypto/hash.h>
 #include <crypto/algapi.h>
@@ -40,12 +49,17 @@
 #include "lbd_secret_example.h"
 #endif
 
-#define LBD_PROC_NAME       "liubendou_guard"
-#define LBD_DEV_NAME        "lbd_guard"
-#define LBD_MAX_SECRET_LEN  64
+#define LBD_PROC_NAME           "liubendou_guard"
+#define LBD_DEV_NAME            "lbd_guard"
+#define LBD_MAX_SECRET_LEN      64
+#define LBD_MAX_WRITE_LEN       (LBD_MAX_SECRET_LEN + 2) /* allow trailing \r\n only */
+#define LBD_BACKOFF_THRESHOLD   3
 
+static DEFINE_MUTEX(lbd_guard_lock);
 static atomic_t lbd_admin_unlocked = ATOMIC_INIT(0);
 static atomic_t lbd_reboot_blocked_cnt = ATOMIC_INIT(0);
+static u32 lbd_failed_attempts;
+static long long lbd_lockout_until_sec;
 
 bool liubendou_should_block_flash_reboot(const char *cmd_arg)
 {
@@ -59,7 +73,7 @@ bool liubendou_should_block_flash_reboot(const char *cmd_arg)
         strstr(cmd_arg, "fastboot") ||
         strstr(cmd_arg, "edl")) {
         atomic_inc(&lbd_reboot_blocked_cnt);
-        pr_warn("LIUBENDOU-OS: Blocked flash reboot target while locked: %s\n", cmd_arg);
+        pr_warn_ratelimited("LIUBENDOU-OS: Blocked flash reboot target while locked: %s\n", cmd_arg);
         return true;
     }
     return false;
@@ -111,9 +125,33 @@ static long long lbd_get_uptime_seconds(void)
 #endif
 }
 
+static long long lbd_backoff_seconds(u32 failures)
+{
+    if (failures < LBD_BACKOFF_THRESHOLD)
+        return 0;
+    switch (failures) {
+    case 3:
+        return 5;
+    case 4:
+        return 15;
+    case 5:
+        return 60;
+    default:
+        return 300;
+    }
+}
+
 static int lbd_proc_show(struct seq_file *m, void *v)
 {
     long long uptime_sec = lbd_get_uptime_seconds();
+    u32 failed_cnt;
+    long long rem_lock = 0;
+
+    mutex_lock(&lbd_guard_lock);
+    failed_cnt = lbd_failed_attempts;
+    if (lbd_lockout_until_sec > uptime_sec)
+        rem_lock = lbd_lockout_until_sec - uptime_sec;
+    mutex_unlock(&lbd_guard_lock);
 
     seq_puts(m, "============================================================\n");
     seq_puts(m, "  LIUBENDOU OS  ·  KERNEL GUARD INTERFACE\n");
@@ -121,7 +159,8 @@ static int lbd_proc_show(struct seq_file *m, void *v)
     seq_printf(m, "Kernel Uptime  : %lld seconds\n", uptime_sec);
     seq_printf(m, "Guard State    : %s\n", atomic_read(&lbd_admin_unlocked) ? "UNLOCKED" : "LOCKED");
     seq_printf(m, "Blocked Reboot : %d attempts\n", atomic_read(&lbd_reboot_blocked_cnt));
-    seq_puts(m, "Unlock Node    : /dev/lbd_guard (write configured secret)\n");
+    seq_printf(m, "Failed Unlocks : %u (lockout remaining: %lld s)\n", failed_cnt, rem_lock);
+    seq_puts(m, "Unlock Node    : /dev/lbd_guard (0200, CAP_SYS_ADMIN)\n");
     return 0;
 }
 
@@ -150,28 +189,66 @@ static const struct file_operations lbd_proc_fops = {
 static ssize_t lbd_dev_write(struct file *file, const char __user *ubuf,
                              size_t count, loff_t *ppos)
 {
-    char kbuf[LBD_MAX_SECRET_LEN + 1];
-    size_t copy_len;
+    char kbuf[LBD_MAX_WRITE_LEN + 1];
+    size_t secret_len;
+    long long now_sec;
+    bool ok;
 
-    if (count == 0)
-        return 0;
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
 
-    copy_len = min(count, (size_t)LBD_MAX_SECRET_LEN);
-    if (copy_from_user(kbuf, ubuf, copy_len))
-        return -EFAULT;
+    /* Strictly reject empty or oversized input; never silently truncate prefixes. */
+    if (count == 0 || count > LBD_MAX_WRITE_LEN)
+        return -EINVAL;
 
-    kbuf[copy_len] = '\0';
-    while (copy_len > 0 && (kbuf[copy_len - 1] == '\n' || kbuf[copy_len - 1] == '\r'))
-        kbuf[--copy_len] = '\0';
-
-    if (lbd_verify_sha256(kbuf, copy_len)) {
-        atomic_set(&lbd_admin_unlocked, 1);
-        pr_info("LIUBENDOU-OS: Admin secret verified; flash reboot guard unlocked.\n");
+    if (copy_from_user(kbuf, ubuf, count)) {
         memzero_explicit(kbuf, sizeof(kbuf));
+        return -EFAULT;
+    }
+
+    secret_len = count;
+    kbuf[secret_len] = '\0';
+    if (secret_len > 0 && kbuf[secret_len - 1] == '\n')
+        kbuf[--secret_len] = '\0';
+    if (secret_len > 0 && kbuf[secret_len - 1] == '\r')
+        kbuf[--secret_len] = '\0';
+
+    if (secret_len == 0 || secret_len > LBD_MAX_SECRET_LEN) {
+        memzero_explicit(kbuf, sizeof(kbuf));
+        return -EINVAL;
+    }
+
+    mutex_lock(&lbd_guard_lock);
+    now_sec = lbd_get_uptime_seconds();
+    if (now_sec < lbd_lockout_until_sec) {
+        mutex_unlock(&lbd_guard_lock);
+        memzero_explicit(kbuf, sizeof(kbuf));
+        return -EBUSY;
+    }
+
+    ok = lbd_verify_sha256(kbuf, secret_len);
+    memzero_explicit(kbuf, sizeof(kbuf));
+
+    if (ok) {
+        lbd_failed_attempts = 0;
+        lbd_lockout_until_sec = 0;
+        atomic_set(&lbd_admin_unlocked, 1);
+        mutex_unlock(&lbd_guard_lock);
+        pr_info("LIUBENDOU-OS: Admin secret verified; flash reboot guard unlocked.\n");
         return count;
     }
 
-    memzero_explicit(kbuf, sizeof(kbuf));
+    if (lbd_failed_attempts < U32_MAX)
+        lbd_failed_attempts++;
+    {
+        long long backoff = lbd_backoff_seconds(lbd_failed_attempts);
+        if (backoff > 0) {
+            lbd_lockout_until_sec = now_sec + backoff;
+            pr_warn_ratelimited("LIUBENDOU-OS: Invalid admin secret (attempt %u); locked for %lld s.\n",
+                                lbd_failed_attempts, backoff);
+        }
+    }
+    mutex_unlock(&lbd_guard_lock);
     return -EACCES;
 }
 
@@ -184,18 +261,24 @@ static struct miscdevice lbd_misc_dev = {
     .minor = MISC_DYNAMIC_MINOR,
     .name  = LBD_DEV_NAME,
     .fops  = &lbd_dev_fops,
-    .mode  = 0222,
+    .mode  = 0200,
 };
 
 static int __init liubendou_guard_init(void)
 {
+    struct proc_dir_entry *proc_entry;
     int ret;
 
     pr_info("====================================================\n");
     pr_info("  L I U B E N D O U   O S   K E R N E L   G U A R D\n");
     pr_info("====================================================\n");
 
-    proc_create(LBD_PROC_NAME, 0444, NULL, &lbd_proc_fops);
+    proc_entry = proc_create(LBD_PROC_NAME, 0444, NULL, &lbd_proc_fops);
+    if (!proc_entry) {
+        pr_err("LIUBENDOU-OS: Failed to create /proc/%s\n", LBD_PROC_NAME);
+        return -ENOMEM;
+    }
+
     ret = misc_register(&lbd_misc_dev);
     if (ret) {
         remove_proc_entry(LBD_PROC_NAME, NULL);
@@ -215,4 +298,4 @@ module_exit(liubendou_guard_exit);
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("LIUBENDOU Open Source Contributors");
-MODULE_DESCRIPTION("LiubendouOS Generic Hardened Kernel Guard Module (Linux 4.4 - 6.12+)");
+MODULE_DESCRIPTION("LiubendouOS Optional Hardened Kernel Guard Module (Linux 4.4 - 6.12+)");

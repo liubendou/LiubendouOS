@@ -11,9 +11,10 @@ import android.nfc.Tag;
 import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
-import android.view.View;
+import android.view.WindowManager;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.TranslateAnimation;
 import android.view.inputmethod.EditorInfo;
@@ -25,30 +26,47 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.Locale;
+
 /**
- * Swiss-minimalist App Gate lock prompt supporting PBKDF2 passphrase or bound NFC physical tag unlock.
+ * Swiss-minimalist App Gate lock prompt.
+ * Hardening properties:
+ *  - Requires a valid single-use 128-bit launch_token issued by VaultStateProvider (blocks UI spoofing).
+ *  - Never forwards untrusted Parcelable Intents; resumes solely via PackageManager.getLaunchIntentForPackage().
+ *  - Enforces persistent exponential brute-force backoff (30s -> 60s -> 120s -> 300s -> 600s).
+ *  - When an NFC tag is bound, enforces two-factor authentication (Passphrase + Bound NFC Tag).
+ *  - Sets FLAG_SECURE to prevent screenshots and Recents thumbnail leaks.
  */
 public class AppGateActivity extends Activity {
 
-    public static final String EXTRA_TARGET_PKG = "target_pkg";
-    public static final String EXTRA_ORIGINAL_INTENT = "original_intent";
+    private static final String TAG = "LbdAppGate";
+
+    public static final String EXTRA_LAUNCH_TOKEN = "launch_token";
 
     private String targetPkg = "";
-    private Intent originalIntent = null;
+    private TextView targetTv;
     private EditText input;
     private TextView hintTv;
     private LinearLayout cardView;
     private NfcAdapter nfcAdapter;
     private PendingIntent nfcPendingIntent;
 
+    private boolean passphraseFactorVerified = false;
+    private boolean nfcFactorVerified = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        targetPkg = getIntent() != null ? getIntent().getStringExtra(EXTRA_TARGET_PKG) : "";
-        if (targetPkg == null) targetPkg = "";
-        if (getIntent() != null) {
-            originalIntent = getIntent().getParcelableExtra(EXTRA_ORIGINAL_INTENT);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+
+        String token = getIntent() != null ? getIntent().getStringExtra(EXTRA_LAUNCH_TOKEN) : null;
+        String verifiedPkg = VaultSecurity.consumeLaunchToken(this, token);
+        if (verifiedPkg == null || verifiedPkg.isEmpty()) {
+            Log.w(TAG, "Rejected AppGateActivity start without valid launch token");
+            finish();
+            return;
         }
+        targetPkg = verifiedPkg;
 
         // Fail-safe: never lock out user if no passphrase is configured
         if (!VaultSecurity.hasPassphraseConfigured(this)) {
@@ -103,8 +121,8 @@ public class AppGateActivity extends Activity {
         title.setPadding(0, dp(10), 0, dp(6));
         cardView.addView(title);
 
-        TextView targetTv = new TextView(this);
-        targetTv.setText(targetPkg.isEmpty() ? "Protected Application" : targetPkg);
+        targetTv = new TextView(this);
+        targetTv.setText(targetPkg);
         targetTv.setTypeface(VaultSecurity.getMonoFont(this));
         targetTv.setTextColor(Color.parseColor("#7E7E8B"));
         targetTv.setTextSize(12);
@@ -138,11 +156,7 @@ public class AppGateActivity extends Activity {
         cardView.addView(input);
 
         hintTv = new TextView(this);
-        boolean nfcReady = nfcAdapter != null && VaultSecurity.hasBoundNfc(this);
-        hintTv.setText(nfcReady
-                ? "Enter passphrase or tap bound NFC hardware key"
-                : "Verified locally via PBKDF2-HMAC-SHA256");
-        hintTv.setTextColor(Color.parseColor("#7D7D8A"));
+        updateDefaultHint();
         hintTv.setTextSize(12);
         hintTv.setGravity(Gravity.CENTER);
         hintTv.setPadding(0, dp(12), 0, dp(22));
@@ -184,6 +198,26 @@ public class AppGateActivity extends Activity {
         showKeyboardSoon();
     }
 
+    private boolean isNfcTwoFactorRequired() {
+        return nfcAdapter != null && VaultSecurity.hasBoundNfc(this);
+    }
+
+    private void updateDefaultHint() {
+        long remMs = VaultSecurity.getRemainingLockoutMs(this);
+        if (remMs > 0L) {
+            long sec = (remMs + 999L) / 1000L;
+            hintTv.setText(String.format(Locale.US, "Too many failed attempts. Retry in %ds.", sec));
+            hintTv.setTextColor(Color.parseColor("#EF4444"));
+            return;
+        }
+        hintTv.setTextColor(Color.parseColor("#7D7D8A"));
+        if (isNfcTwoFactorRequired()) {
+            hintTv.setText("2FA Active: Enter passphrase AND tap bound NFC tag");
+        } else {
+            hintTv.setText("Verified locally via PBKDF2-HMAC-SHA256");
+        }
+    }
+
     private void showKeyboardSoon() {
         if (input == null) return;
         input.setFocusableInTouchMode(true);
@@ -195,36 +229,77 @@ public class AppGateActivity extends Activity {
                 if (imm != null) {
                     imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Unable to show soft keyboard automatically", t);
             }
         }, 180);
     }
 
+    private void shakeCard() {
+        TranslateAnimation shake = new TranslateAnimation(-16, 16, 0, 0);
+        shake.setDuration(45);
+        shake.setRepeatCount(4);
+        shake.setRepeatMode(TranslateAnimation.REVERSE);
+        cardView.startAnimation(shake);
+    }
+
     private void tryUnlock() {
-        String text = input.getText().toString().trim();
-        if (VaultSecurity.verifyGatePassphrase(this, text)
-                || VaultSecurity.verifyAdminPassword(this, text)) {
-            grantAndContinue();
-        } else {
-            hintTv.setText("Incorrect passphrase. Please try again.");
-            hintTv.setTextColor(Color.parseColor("#F59E0B"));
-            TranslateAnimation shake = new TranslateAnimation(-16, 16, 0, 0);
-            shake.setDuration(45);
-            shake.setRepeatCount(4);
-            shake.setRepeatMode(TranslateAnimation.REVERSE);
-            cardView.startAnimation(shake);
+        long remMs = VaultSecurity.getRemainingLockoutMs(this);
+        if (remMs > 0L) {
+            long sec = (remMs + 999L) / 1000L;
+            hintTv.setText(String.format(Locale.US, "Locked out after failed attempts. Retry in %ds.", sec));
+            hintTv.setTextColor(Color.parseColor("#EF4444"));
+            shakeCard();
+            return;
         }
+
+        String text = input.getText().toString().trim();
+        if (VaultSecurity.verifyAdminPassword(this, text)) {
+            // Admin master password also acts as documented recovery path if physical NFC tag is lost
+            VaultSecurity.resetAuthFailures(this);
+            grantAndContinue();
+            return;
+        }
+
+        if (VaultSecurity.verifyGatePassphrase(this, text)) {
+            VaultSecurity.resetAuthFailures(this);
+            passphraseFactorVerified = true;
+            if (!isNfcTwoFactorRequired() || nfcFactorVerified) {
+                grantAndContinue();
+            } else {
+                hintTv.setText("Passphrase verified (1/2) — tap bound NFC tag to finish");
+                hintTv.setTextColor(Color.parseColor("#34D399"));
+                VaultSecurity.vibrateSubtleConfirm(this);
+            }
+            return;
+        }
+
+        long lockMs = VaultSecurity.recordAuthFailure(this, "AppGate:" + targetPkg);
+        if (lockMs > 0L) {
+            hintTv.setText(String.format(Locale.US, "Incorrect passphrase. Locked for %ds.", lockMs / 1000L));
+            hintTv.setTextColor(Color.parseColor("#EF4444"));
+        } else {
+            int fails = VaultSecurity.getConsecutiveAuthFailures(this);
+            hintTv.setText(String.format(Locale.US, "Incorrect passphrase (%d/5 before lockout).", fails));
+            hintTv.setTextColor(Color.parseColor("#F59E0B"));
+        }
+        shakeCard();
     }
 
     private void grantAndContinue() {
         VaultGateAccessibilityService.markPackageApproved(targetPkg);
         VaultSecurity.approvePackageWindow(this, targetPkg, 15_000L);
         VaultSecurity.vibrateSubtleConfirm(this);
-        if (originalIntent != null) {
+        if (targetPkg != null && !targetPkg.isEmpty()) {
             try {
-                originalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(originalIntent);
-            } catch (Throwable ignored) {
+                // Only resume via the package's public launcher entry point (prevents Intent redirection)
+                Intent launchIntent = getPackageManager().getLaunchIntentForPackage(targetPkg);
+                if (launchIntent != null) {
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launchIntent);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "Unable to relaunch approved package: " + targetPkg, t);
             }
         }
         finish();
@@ -236,9 +311,11 @@ public class AppGateActivity extends Activity {
         if (nfcAdapter != null && nfcPendingIntent != null) {
             try {
                 nfcAdapter.enableForegroundDispatch(this, nfcPendingIntent, null, null);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to enable NFC foreground dispatch", t);
             }
         }
+        updateDefaultHint();
         showKeyboardSoon();
     }
 
@@ -248,7 +325,8 @@ public class AppGateActivity extends Activity {
         if (nfcAdapter != null) {
             try {
                 nfcAdapter.disableForegroundDispatch(this);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to disable NFC foreground dispatch", t);
             }
         }
     }
@@ -256,17 +334,40 @@ public class AppGateActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent == null || !NfcAdapter.ACTION_TAG_DISCOVERED.equals(intent.getAction())) return;
+        if (intent == null) return;
+
+        if (intent.hasExtra(EXTRA_LAUNCH_TOKEN)) {
+            String verifiedPkg = VaultSecurity.consumeLaunchToken(this, intent.getStringExtra(EXTRA_LAUNCH_TOKEN));
+            if (verifiedPkg != null && !verifiedPkg.isEmpty()) {
+                targetPkg = verifiedPkg;
+                passphraseFactorVerified = false;
+                nfcFactorVerified = false;
+                if (targetTv != null) targetTv.setText(targetPkg);
+                if (input != null) input.setText("");
+                updateDefaultHint();
+            }
+            return;
+        }
+
+        if (!NfcAdapter.ACTION_TAG_DISCOVERED.equals(intent.getAction())) return;
         Tag tag = intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
         if (tag == null || tag.getId() == null) return;
         StringBuilder sb = new StringBuilder();
-        for (byte b : tag.getId()) sb.append(String.format("%02X", b & 0xFF));
+        for (byte b : tag.getId()) sb.append(String.format(Locale.US, "%02X", b & 0xFF));
         if (VaultSecurity.matchesBoundNfc(this, sb.toString())) {
-            Toast.makeText(this, "NFC key verified", Toast.LENGTH_SHORT).show();
-            grantAndContinue();
+            nfcFactorVerified = true;
+            VaultSecurity.vibrateSubtleConfirm(this);
+            if (passphraseFactorVerified) {
+                Toast.makeText(this, "2FA verified", Toast.LENGTH_SHORT).show();
+                grantAndContinue();
+            } else {
+                hintTv.setText("NFC tag verified (1/2) — enter passphrase to unlock");
+                hintTv.setTextColor(Color.parseColor("#34D399"));
+            }
         } else {
             hintTv.setText("Unrecognized NFC tag.");
             hintTv.setTextColor(Color.parseColor("#F59E0B"));
+            shakeCard();
         }
     }
 

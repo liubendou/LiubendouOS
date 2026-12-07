@@ -13,6 +13,23 @@ w() {
     [ -e "$1" ] && echo "$2" > "$1" 2>/dev/null
 }
 
+# Write a critical sysctl node and read it back to verify the kernel accepted the value.
+w_verify() {
+    NODE="$1"
+    WANT="$2"
+    [ ! -e "$NODE" ] && return 0
+    if ! echo "$WANT" > "$NODE" 2>/dev/null; then
+        echo "[lbd-kernel-tune] WARN: write failed for $NODE=$WANT" >&2
+        return 1
+    fi
+    GOT="$(cat "$NODE" 2>/dev/null | tr -d '[:space:]')"
+    if [ "$GOT" != "$WANT" ]; then
+        echo "[lbd-kernel-tune] WARN: readback mismatch on $NODE (want=$WANT got=$GOT)" >&2
+        return 1
+    fi
+    return 0
+}
+
 detect_battery_node() {
     for node in \
         /sys/class/power_supply/battery/input_suspend \
@@ -56,12 +73,13 @@ show_status() {
             break
         fi
     done
-    echo "TCP Cong     : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null)"
+    echo "TCP Cong     : $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) / $(cat /proc/sys/net/core/default_qdisc 2>/dev/null) (ecn=$(cat /proc/sys/net/ipv4/tcp_ecn 2>/dev/null))"
     echo "Battery      : $(cat /sys/class/power_supply/battery/capacity 2>/dev/null)% | Temp: $(cat /sys/class/power_supply/battery/temp 2>/dev/null) (0.1C)"
     echo "Charge Node  : $(detect_battery_node)"
     echo "kptr_restrict: $(cat /proc/sys/kernel/kptr_restrict 2>/dev/null)"
     echo "dmesg_restr  : $(cat /proc/sys/kernel/dmesg_restrict 2>/dev/null)"
     echo "ptrace_scope : $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null || echo 'N/A')"
+    echo "rp_filter    : all=$(cat /proc/sys/net/ipv4/conf/all/rp_filter 2>/dev/null) default=$(cat /proc/sys/net/ipv4/conf/default/rp_filter 2>/dev/null)"
     echo "============================================================"
 }
 
@@ -112,7 +130,7 @@ w /proc/sys/kernel/sched_child_runs_first 0
 w /proc/sys/kernel/sched_migration_cost_ns 500000
 
 # ------------------------------------------------------------------------------
-# 2. Memory, MGLRU & Safe ZRAM Fallback (Skipped if already configured or busy)
+# 2. Memory, MGLRU & Safe VM Tuning
 # ------------------------------------------------------------------------------
 if [ -e /sys/kernel/mm/lru_gen/enabled ]; then
     w /sys/kernel/mm/lru_gen/enabled y
@@ -130,14 +148,13 @@ w /proc/sys/vm/stat_interval 10
 w /proc/sys/vm/oom_dump_tasks 0
 
 # ------------------------------------------------------------------------------
-# 3. Universal Storage I/O Tuning (UFS sd*, NVMe nvme*, eMMC mmcblk*, dm-*)
+# 3. Universal Storage I/O Tuning (Preserves kernel iostats load monitoring)
 # ------------------------------------------------------------------------------
 for blk in /sys/block/sd* /sys/block/nvme* /sys/block/mmcblk* /sys/block/dm-*; do
     [ ! -d "$blk/queue" ] && continue
     case "$blk" in
         *boot*|*rpmb*) continue ;;
     esac
-    w "$blk/queue/iostats" 0
     w "$blk/queue/add_random" 0
     w "$blk/queue/read_ahead_kb" 128
     w "$blk/queue/nr_requests" 64
@@ -160,7 +177,9 @@ if [ -d /sys/class/kgsl/kgsl-3d0 ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# 5. Network Stack Tuning (TCP BBR / FQ_CODEL / TFO)
+# 5. Network Stack Tuning (Universal Mobile/VPN Compatible)
+#    - tcp_ecn=2: accept ECN passively without breaking legacy routers
+#    - rp_filter=2: loose mode per RFC 3704 so dual Wi-Fi/cellular & VPNs never drop packets
 # ------------------------------------------------------------------------------
 AVAIL_TCP="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null)"
 for cc in bbr westwood cubic; do
@@ -173,22 +192,22 @@ for cc in bbr westwood cubic; do
 done
 w /proc/sys/net/core/default_qdisc fq_codel
 w /proc/sys/net/ipv4/tcp_fastopen 3
-w /proc/sys/net/ipv4/tcp_ecn 1
+w_verify /proc/sys/net/ipv4/tcp_ecn 2
 w /proc/sys/net/ipv4/tcp_tw_reuse 1
 w /proc/sys/net/ipv4/tcp_slow_start_after_idle 0
 w /proc/sys/net/core/rmem_max 8388608
 w /proc/sys/net/core/wmem_max 8388608
 
 # ------------------------------------------------------------------------------
-# 6. Runtime Kernel Security Hardening (Hardened Sysctl)
+# 6. Runtime Kernel Security Hardening (Read-Back Verified Sysctl)
 # ------------------------------------------------------------------------------
-w /proc/sys/kernel/kptr_restrict 2
-w /proc/sys/kernel/dmesg_restrict 1
-w /proc/sys/kernel/perf_event_paranoid 3
-w /proc/sys/kernel/yama/ptrace_scope 2
-w /proc/sys/kernel/randomize_va_space 2
-w /proc/sys/fs/protected_hardlinks 1
-w /proc/sys/fs/protected_symlinks 1
-w /proc/sys/net/ipv4/conf/all/rp_filter 1
-w /proc/sys/net/ipv4/conf/default/rp_filter 1
-w /proc/sys/net/ipv4/icmp_echo_ignore_broadcasts 1
+w_verify /proc/sys/kernel/kptr_restrict 2
+w_verify /proc/sys/kernel/dmesg_restrict 1
+w_verify /proc/sys/kernel/perf_event_paranoid 3
+w_verify /proc/sys/kernel/yama/ptrace_scope 2
+w_verify /proc/sys/kernel/randomize_va_space 2
+w_verify /proc/sys/fs/protected_hardlinks 1
+w_verify /proc/sys/fs/protected_symlinks 1
+w_verify /proc/sys/net/ipv4/conf/all/rp_filter 2
+w_verify /proc/sys/net/ipv4/conf/default/rp_filter 2
+w_verify /proc/sys/net/ipv4/icmp_echo_ignore_broadcasts 1

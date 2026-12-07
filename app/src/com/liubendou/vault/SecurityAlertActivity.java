@@ -58,7 +58,7 @@ public class SecurityAlertActivity extends Activity {
                 "[   0.000003] ====================================================\n" +
                 "[   0.000010] Device  : " + Build.MANUFACTURER + " " + Build.MODEL + " (" + Build.DEVICE + ")\n" +
                 "[   0.000015] Trigger : " + reason + "\n" +
-                "[   0.000020] Context : u:r:liubendou_sandbox:s0 (non-destructive simulation)\n" +
+                "[   0.000020] Mode    : userspace-audit-simulation (non-destructive honeypot)\n" +
                 "[   0.000030] ----------------------------------------------------\n" +
                 "[   0.000035] Recent Sandbox Audit Log:\n" +
                 auditLog + "\n" +

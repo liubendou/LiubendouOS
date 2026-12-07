@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.liubendou.vault"
-    android:versionCode="220"
-    android:versionName="2.2.0-oss">
+    android:versionCode="230"
+    android:versionName="2.3.0-oss">
 
     <uses-sdk
         android:minSdkVersion="26"
@@ -28,7 +28,7 @@
 
         <!-- LSPosed / Xposed Framework App Gate Module Declaration (Scope: android / system_server) -->
         <meta-data android:name="xposedmodule" android:value="true" />
-        <meta-data android:name="xposeddescription" android:value="LiubendouOS Zero-Latency System App Gate (Android 10-16)" />
+        <meta-data android:name="xposeddescription" android:value="LiubendouOS Pre-Launch ActivityStarter App Gate (Android 10-16)" />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
 
@@ -46,6 +46,9 @@
             </intent-filter>
         </activity>
 
+        <!-- Exported strictly so ActivityStarter redirects from any calling UID can reach the gate;
+             AppGateActivity immediately finishes without rendering unless a single-use 128-bit launch_token
+             issued by VaultStateProvider (SYSTEM_UID / self UID only) is validated. -->
         <activity
             android:name=".AppGateActivity"
             android:exported="true"
@@ -55,7 +58,7 @@
 
         <activity
             android:name=".SecurityAlertActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:launchMode="singleInstance" />
 

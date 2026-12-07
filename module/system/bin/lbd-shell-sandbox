@@ -1,7 +1,10 @@
 #!/system/bin/sh
 # ==============================================================================
-# lbd-shell-sandbox - Optional Non-Destructive Audit Honeypot Shell
-# Logs simulated privileged commands via VaultStateProvider (SELinux Enforcing safe).
+# lbd-shell-sandbox - Optional Non-Destructive Userspace Audit Honeypot Shell
+# - Logs simulated commands to VaultStateProvider's persistent audit file.
+# - Uses word-boundary / token-aware command detection (avoids substring false positives
+#   such as 'confirm', 'add', 'address', or 'arm64').
+# - Clearly reports userspace simulation mode (does NOT fabricate SELinux contexts).
 # ==============================================================================
 
 STATE_URI="content://com.liubendou.vault.state"
@@ -9,39 +12,100 @@ HOST_DEV="$(getprop ro.product.device 2>/dev/null)"
 [ -z "$HOST_DEV" ] && HOST_DEV="android"
 
 log_audit() {
-    TS="$(date '+%H:%M:%S' 2>/dev/null)"
+    TS="$(date '+%H:%M:%S' 2>/dev/null || echo '00:00:00')"
     content call --uri "$STATE_URI" --method append_audit --arg "[$TS] sandbox@$HOST_DEV # $1" >/dev/null 2>&1
 }
 
 trigger_alert() {
+    # VaultBackgroundService polls pop_alert and opens internal SecurityAlertActivity (exported=false)
     content call --uri "$STATE_URI" --method push_alert --arg "$1" >/dev/null 2>&1
-    am start -n com.liubendou.vault/.SecurityAlertActivity \
-        --es reason "$1" >/dev/null 2>&1 &
 }
+
+# Token-aware destructive command detector.
+# Splits command pipelines/lists into individual invocations and checks exact command basenames
+# (plus pm/am subcommands), preventing substring false positives like 'confirm' or 'add'.
+is_flagged_sandbox_cmd() {
+    RAW_CMD="$1"
+    # Replace shell separators and quotes with newlines/spaces using pure POSIX tr (Toybox/BusyBox safe)
+    SEGMENTS="$(printf '%s\n' "$RAW_CMD" | tr ';|&()`' '\n\n\n\n\n\n' | tr "\"'" '  ')"
+    OLD_IFS="$IFS"
+    IFS='
+'
+    for SEG in $SEGMENTS; do
+        IFS="$OLD_IFS"
+        # Tokenize segment on whitespace without glob expansion
+        set -f
+        # shellcheck disable=SC2086
+        set -- $SEG
+        set +f
+        while [ $# -gt 0 ]; do
+            TOK="$1"
+            shift
+            # Skip VAR=val prefixes and common wrappers
+            case "$TOK" in
+                *=*) continue ;;
+                env|exec|nohup|time|sudo|su|sh|ash|mksh|bash|busybox|toybox)
+                    # Skip flags like -c / -s following wrapper
+                    while [ $# -gt 0 ]; do
+                        case "$1" in
+                            -*) shift ;;
+                            *) break ;;
+                        esac
+                    done
+                    continue
+                    ;;
+            esac
+            BASE="${TOK##*/}"
+            case "$BASE" in
+                rm|rmdir|dd|kill|killall|pkill|reboot|fastboot|wipe|format|mkfs|mkfs.*|mke2fs|fdisk|sgdisk|setprop|resetprop|magisk|ksud|apd)
+                    return 0
+                    ;;
+                pm)
+                    case "${1:-}" in
+                        uninstall|disable|disable-user|clear|hide|suspend) return 0 ;;
+                    esac
+                    break
+                    ;;
+                am)
+                    case "${1:-}" in
+                        force-stop|kill|kill-all) return 0 ;;
+                    esac
+                    break
+                    ;;
+                *)
+                    break
+                    ;;
+            esac
+        done
+    done
+    IFS="$OLD_IFS"
+    return 1
+}
+
+if [ "${LBD_SANDBOX_LIB_ONLY:-0}" = "1" ]; then
+    return 0 2>/dev/null || exit 0
+fi
 
 if [ "$1" = "-c" ]; then
     shift
     CMD="$*"
     log_audit "$CMD"
-    case "$CMD" in
-        *rm*|*uninstall*|*kill*|*disable*|*stop*|*dd*|*reboot*)
-            echo "[sandbox] Simulated execution recorded in audit log."
-            trigger_alert "SANDBOX_CMD: $CMD"
-            exit 0
-            ;;
-        *)
-            echo "uid=0(root) gid=0(root) context=u:r:liubendou_sandbox:s0"
-            exit 0
-            ;;
-    esac
+    if is_flagged_sandbox_cmd "$CMD"; then
+        echo "[sandbox] Simulated execution recorded in persistent audit log."
+        trigger_alert "SANDBOX_CMD: $CMD"
+        exit 0
+    else
+        echo "[sandbox] mode=userspace-audit-simulation command='$CMD' (no system changes made)"
+        exit 0
+    fi
 fi
 
-echo "LiubendouOS Audit Sandbox Shell (non-destructive simulation)"
+echo "LiubendouOS Userspace Audit Sandbox Shell (non-destructive simulation)"
 echo "Type 'exit' to leave."
 TRAPPED=0
 
 while true; do
-    printf "sandbox@%s:/ # " "$HOST_DEV"
+    printf "sandbox@%s:/ $ " "$HOST_DEV"
     if ! IFS= read -r LINE; then
         break
     fi
@@ -52,21 +116,21 @@ while true; do
             break
             ;;
         id)
-            echo "uid=0(root) gid=0(root) groups=0(root) context=u:r:liubendou_sandbox:s0"
+            echo "sandbox-user mode=userspace-audit-simulation (non-destructive honeypot)"
             log_audit "$LINE"
-            ;;
-        *rm*|*uninstall*|*kill*|*disable*|*stop*|*wipe*|*format*|*dd*|*reboot*|*fastboot*)
-            log_audit "$LINE"
-            TRAPPED=$((TRAPPED + 1))
-            echo "[sandbox] Command intercepted and logged (non-destructive)."
-            if [ "$TRAPPED" -ge 2 ]; then
-                trigger_alert "SANDBOX_MULTI_ATTEMPT: $LINE"
-                break
-            fi
             ;;
         *)
             log_audit "$LINE"
-            echo "sandbox: $LINE: simulated"
+            if is_flagged_sandbox_cmd "$LINE"; then
+                TRAPPED=$((TRAPPED + 1))
+                echo "[sandbox] Sensitive command intercepted and logged (non-destructive)."
+                if [ "$TRAPPED" -ge 2 ]; then
+                    trigger_alert "SANDBOX_MULTI_ATTEMPT: $LINE"
+                    break
+                fi
+            else
+                echo "sandbox: $LINE: simulated (no-op)"
+            fi
             ;;
     esac
 done

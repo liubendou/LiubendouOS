@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "LiubendouOS",
-  "description": "Universal Android 8-16 hardening, multi-SoC pre-Zygote ZRAM & battery guard module (Magisk/KernelSU/APatch), zero-latency LSPosed/Vector App Gate, AndroidKeyStore AES-256-GCM vault, and Agent Skill/MCP automation toolkit.",
+  "description": "Universal Android hardening, multi-SoC pre-Zygote ZRAM & battery guard module (Magisk/KernelSU/APatch), pre-launch LSPosed/Vector App Gate, AndroidKeyStore AES-256-GCM vault, and Agent Skill/MCP automation toolkit.",
   "folders": ["docs", "benchmarks", "kernel_patch", "skills"],
   "excludeFolders": [".github", "dist", "build", "assets"],
   "excludeFiles": ["LICENSE"],

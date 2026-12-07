@@ -1,6 +1,6 @@
 # LiubendouOS
 
-> LiubendouOS is an open-source, offline-only Android 8-16 hardening, multi-SoC pre-Zygote ZRAM/kernel tuner, and zero-latency LSPosed/Vector App Gate + AndroidKeyStore AES-256-GCM vault delivered as a single 4.80 MB Magisk/KernelSU/APatch module (or standalone APK) with native Agent Skill (`SKILL.md`), `--json --yes` CLI, and zero-dependency stdio MCP server support for Claude Code, Cursor, Codex, and Antigravity.
+> LiubendouOS is an open-source, offline-only Android hardening, multi-SoC pre-Zygote ZRAM/kernel tuner, and pre-launch LSPosed/Vector App Gate + AndroidKeyStore AES-256-GCM vault delivered as a single 4.81 MB Magisk/KernelSU/APatch module (or standalone APK) with native Agent Skill (`SKILL.md`), `--json --yes` CLI, automated JVM/Shell/Python test suite, and zero-dependency stdio MCP server support for Claude Code, Cursor, Codex, and Antigravity.
 
 ## Primary Documentation
 - [README (English)](./README.md): Factual overview, Before/After comparison, reproducible benchmarks, named competitor comparison (vs GrapheneOS, ACC, legacy overlay lockers), and FAQ.

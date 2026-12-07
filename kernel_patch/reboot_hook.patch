@@ -1,0 +1,18 @@
+# Example in-tree integration patch for custom Android kernel builders.
+# Apply conceptually inside kernel/reboot.c::kernel_restart(char *cmd) after
+# building liubendou_guard_kernel.c into the kernel (obj-y += liubendou_guard_kernel.o).
+#
+# Without wiring this call into kernel/reboot.c, liubendou_should_block_flash_reboot()
+# is only an exported symbol and will NOT intercept software reboots on its own.
+
+--- a/kernel/reboot.c
++++ b/kernel/reboot.c
+@@ -230,6 +230,11 @@ void kernel_restart(char *cmd)
++#ifdef CONFIG_LIUBENDOU_GUARD
++extern bool liubendou_should_block_flash_reboot(const char *cmd_arg);
++	if (liubendou_should_block_flash_reboot(cmd))
++		cmd = NULL; /* downgrade bootloader/recovery/edl reboot to normal reboot */
++#endif
+ 	kernel_restart_prepare(cmd);
+ 	migrate_to_reboot_cpu();
+ 	syscore_shutdown();

@@ -11,6 +11,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.util.Log;
 
 /**
  * Lightweight coordinator foreground service (Android 14+ specialUse compliant).
@@ -18,6 +19,7 @@ import android.os.Looper;
  */
 public class VaultBackgroundService extends Service {
 
+    private static final String TAG = "LbdBgService";
     private static final String CHANNEL_ID = "liubendou_vault_coordinator";
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -70,7 +72,8 @@ public class VaultBackgroundService extends Service {
                 alert.putExtra(SecurityAlertActivity.EXTRA_TRIGGER_REASON, reason.trim());
                 startActivity(alert);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to poll pending sandbox alert", t);
         }
     }
 

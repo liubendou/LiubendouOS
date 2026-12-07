@@ -3,7 +3,7 @@ name: liubendou-os
 description: >-
   Use when a user wants to build, customize, harden, or deploy the LiubendouOS universal
   Android 8-16 Magisk/KernelSU/APatch module, generate custom-resolution Swiss-minimalist
-  Android boot animations and wallpapers, configure an LSPosed/Vector zero-latency App Gate,
+  Android boot animations and wallpapers, configure a pre-launch LSPosed/Vector App Gate,
   or inspect live kernel/ZRAM/battery-guard telemetry over ADB.
 ---
 

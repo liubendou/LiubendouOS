@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -20,6 +21,7 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.system.Os;
 import android.util.Base64;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -30,84 +32,38 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.PBEKeySpec;
 
 /**
- * Core cryptography, hardware keystore AES-256-GCM vault, multi-OEM launcher/IME detection,
- * Device Owner policy controls, and live telemetry helper for LiubendouOS.
- * Uses atomic JSON file storage inside getFilesDir() (100% immune to LSPosed 2.x SharedPreferences
+ * Core cryptography, hardware keystore AES-256-GCM vault, persistent brute-force lockout,
+ * exact-match multi-OEM launcher/IME discovery, Device Owner policy controls, and live telemetry.
+ * Uses atomic JSON file storage inside getFilesDir() (immune to LSPosed 2.x SharedPreferences
  * apexdata redirection under SELinux Enforcing).
  */
 public final class VaultSecurity {
 
+    private static final String TAG = "LbdVaultSecurity";
     private static final String KEY_ALIAS = "liubendou_vault_aes256_gcm";
-    private static final int PBKDF2_ITERATIONS = 120_000;
-    private static final int PBKDF2_KEY_BITS = 256;
     private static final Object STORE_LOCK = new Object();
 
     private static Typeface cachedLightFont;
     private static Typeface cachedMonoFont;
 
-    /** Universal system & multi-OEM safe baseline whitelist (never blocks core OS, callers, launchers, or IMEs). */
-    public static final Set<String> SYSTEM_WHITELIST = new HashSet<>(Arrays.asList(
-            "com.liubendou.vault",
-            "android",
-            "com.android.systemui",
-            "com.android.settings",
-            "com.android.phone",
-            "com.android.incallui",
-            "com.android.dialer",
-            "com.google.android.dialer",
-            "com.samsung.android.incallui",
-            "com.samsung.android.dialer",
-            "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller",
-            "com.android.packageinstaller",
-            "com.google.android.packageinstaller",
-            "com.android.launcher",
-            "com.android.launcher3",
-            "com.google.android.apps.nexuslauncher",
-            "com.miui.home",
-            "com.mi.android.globallauncher",
-            "com.sec.android.app.launcher",
-            "com.oppo.launcher",
-            "com.oplus.launcher",
-            "com.oneplus.launcher",
-            "com.bbk.launcher2",
-            "com.huawei.android.launcher",
-            "com.hihonor.android.launcher",
-            "com.nothing.launcher",
-            "com.motorola.launcher3",
-            "com.sonymobile.home",
-            "com.teslacoilsw.launcher",
-            "app.lawnchair",
-            "bitpit.launcher",
-            "com.android.inputmethod.latin",
-            "com.google.android.inputmethod.latin",
-            "com.samsung.android.honeyboard",
-            "com.sohu.inputmethod.sogou",
-            "com.baidu.input",
-            "com.iflytek.inputmethod",
-            "com.tencent.wetype",
-            "com.touchtype.swiftkey",
-            "dev.patrickgold.florisboard",
-            "org.fcitx.fcitx5.android",
-            "org.dslul.openboard.inputmethod.latin"
-    ));
+    /** Exact-match baseline system whitelist delegated to GatePolicy (zero substring matching). */
+    public static final Set<String> SYSTEM_WHITELIST = GatePolicy.SYSTEM_WHITELIST;
 
     private VaultSecurity() {}
 
@@ -130,7 +86,8 @@ public final class VaultSecurity {
                 if (n > 0) {
                     return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to read vault_config.json", t);
             }
             return new JSONObject();
         }
@@ -140,19 +97,21 @@ public final class VaultSecurity {
         synchronized (STORE_LOCK) {
             File f = getConfigFile(ctx);
             File parent = f.getParentFile();
-            if (parent != null && !parent.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                parent.mkdirs();
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                Log.e(TAG, "Failed to create config directory: " + parent);
+                return;
             }
             File tmp = new File(parent, f.getName() + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(obj.toString().getBytes(StandardCharsets.UTF_8));
                 fos.getFD().sync();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to write vault_config.json.tmp", t);
                 return;
             }
-            //noinspection ResultOfMethodCallIgnored
-            tmp.renameTo(f);
+            if (!tmp.renameTo(f)) {
+                Log.e(TAG, "Failed to atomically rename vault_config.json");
+            }
         }
     }
 
@@ -162,7 +121,8 @@ public final class VaultSecurity {
             if (val == null) obj.remove(key);
             else obj.put(key, val);
             writeConfig(ctx, obj);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to persist key=" + key, t);
         }
     }
 
@@ -171,7 +131,8 @@ public final class VaultSecurity {
         try {
             obj.put(key, val);
             writeConfig(ctx, obj);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to persist boolean key=" + key, t);
         }
     }
 
@@ -179,7 +140,8 @@ public final class VaultSecurity {
         if (cachedLightFont == null) {
             try {
                 cachedLightFont = Typeface.createFromAsset(ctx.getAssets(), "fonts/DejaVuSans-ExtraLight.ttf");
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Falling back to system sans-serif font", t);
                 cachedLightFont = Typeface.SANS_SERIF;
             }
         }
@@ -190,7 +152,8 @@ public final class VaultSecurity {
         if (cachedMonoFont == null) {
             try {
                 cachedMonoFont = Typeface.createFromAsset(ctx.getAssets(), "fonts/DejaVuSansMono-Bold.ttf");
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "Falling back to system monospace font", t);
                 cachedMonoFont = Typeface.MONOSPACE;
             }
         }
@@ -198,38 +161,8 @@ public final class VaultSecurity {
     }
 
     // -------------------------------------------------------------------------
-    // Salted PBKDF2-HMAC-SHA256 Passphrase & Admin Password Management
+    // Salted PBKDF2-HMAC-SHA256 Passphrase, Admin Password & Brute-Force Lockout
     // -------------------------------------------------------------------------
-
-    private static String hashWithPbkdf2(String secret, byte[] salt) throws Exception {
-        PBEKeySpec spec = new PBEKeySpec(secret.toCharArray(), salt, PBKDF2_ITERATIONS, PBKDF2_KEY_BITS);
-        try {
-            SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-            byte[] hash = skf.generateSecret(spec).getEncoded();
-            return Base64.encodeToString(salt, Base64.NO_WRAP) + ":" + Base64.encodeToString(hash, Base64.NO_WRAP);
-        } finally {
-            spec.clearPassword();
-        }
-    }
-
-    private static boolean verifyPbkdf2(String secret, String stored) {
-        if (secret == null || stored == null || !stored.contains(":")) return false;
-        try {
-            String[] parts = stored.split(":", 2);
-            byte[] salt = Base64.decode(parts[0], Base64.NO_WRAP);
-            byte[] expected = Base64.decode(parts[1], Base64.NO_WRAP);
-            PBEKeySpec spec = new PBEKeySpec(secret.toCharArray(), salt, PBKDF2_ITERATIONS, expected.length * 8);
-            try {
-                SecretKeyFactory skf = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256");
-                byte[] actual = skf.generateSecret(spec).getEncoded();
-                return MessageDigest.isEqual(expected, actual);
-            } finally {
-                spec.clearPassword();
-            }
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
 
     public static boolean hasPassphraseConfigured(Context ctx) {
         return !readConfig(ctx).optString("gate_pass_hash", "").isEmpty();
@@ -240,13 +173,14 @@ public final class VaultSecurity {
     }
 
     public static boolean setGatePassphrase(Context ctx, String passphrase) {
-        if (passphrase == null || passphrase.trim().isEmpty()) return false;
+        if (!GatePolicy.isValidGatePassphrase(passphrase)) return false;
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            putString(ctx, "gate_pass_hash", hashWithPbkdf2(passphrase.trim(), salt));
+            putString(ctx, "gate_pass_hash", GatePolicy.hashPbkdf2(passphrase.trim(), salt));
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to hash gate passphrase", t);
             return false;
         }
     }
@@ -254,17 +188,18 @@ public final class VaultSecurity {
     public static boolean verifyGatePassphrase(Context ctx, String input) {
         String stored = readConfig(ctx).optString("gate_pass_hash", "");
         if (stored.isEmpty()) return false;
-        return verifyPbkdf2(input != null ? input.trim() : "", stored);
+        return GatePolicy.verifyPbkdf2(input != null ? input.trim() : "", stored);
     }
 
     public static boolean setAdminPassword(Context ctx, String password) {
-        if (password == null || password.trim().isEmpty()) return false;
+        if (!GatePolicy.isValidAdminPassword(password)) return false;
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            putString(ctx, "admin_pass_hash", hashWithPbkdf2(password.trim(), salt));
+            putString(ctx, "admin_pass_hash", GatePolicy.hashPbkdf2(password.trim(), salt));
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to hash admin password", t);
             return false;
         }
     }
@@ -272,7 +207,59 @@ public final class VaultSecurity {
     public static boolean verifyAdminPassword(Context ctx, String input) {
         String stored = readConfig(ctx).optString("admin_pass_hash", "");
         if (stored.isEmpty()) return false;
-        return verifyPbkdf2(input != null ? input.trim() : "", stored);
+        return GatePolicy.verifyPbkdf2(input != null ? input.trim() : "", stored);
+    }
+
+    public static long getRemainingLockoutMs(Context ctx) {
+        JSONObject obj = readConfig(ctx);
+        long until = obj.optLong("auth_lockout_until_ms", 0L);
+        return GatePolicy.remainingLockoutMs(until, System.currentTimeMillis());
+    }
+
+    public static int getConsecutiveAuthFailures(Context ctx) {
+        return readConfig(ctx).optInt("auth_failed_attempts", 0);
+    }
+
+    /**
+     * Records a failed credential attempt persistently and computes exponential backoff lockout.
+     * Returns the lockout duration in milliseconds (0 if below threshold).
+     */
+    public static long recordAuthFailure(Context ctx, String source) {
+        synchronized (STORE_LOCK) {
+            JSONObject obj = readConfig(ctx);
+            int failures = obj.optInt("auth_failed_attempts", 0) + 1;
+            long lockMs = GatePolicy.computeLockoutDurationMs(failures);
+            try {
+                obj.put("auth_failed_attempts", failures);
+                if (lockMs > 0L) {
+                    obj.put("auth_lockout_until_ms", System.currentTimeMillis() + lockMs);
+                }
+                writeConfig(ctx, obj);
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to persist auth failure state", t);
+            }
+            if (failures >= 5) {
+                appendAuditEvent(ctx, "AUTH_LOCKOUT source=" + source
+                        + " failures=" + failures + " backoff_s=" + (lockMs / 1000L));
+            }
+            return lockMs;
+        }
+    }
+
+    public static void resetAuthFailures(Context ctx) {
+        synchronized (STORE_LOCK) {
+            JSONObject obj = readConfig(ctx);
+            if (obj.optInt("auth_failed_attempts", 0) == 0 && obj.optLong("auth_lockout_until_ms", 0L) == 0L) {
+                return;
+            }
+            try {
+                obj.put("auth_failed_attempts", 0);
+                obj.put("auth_lockout_until_ms", 0L);
+                writeConfig(ctx, obj);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to reset auth failure counter", t);
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -299,7 +286,8 @@ public final class VaultSecurity {
     public static void ensureHardwareKey() {
         try {
             getOrCreateHardwareKey();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to initialize AndroidKeyStore AES-256-GCM key", t);
         }
     }
 
@@ -334,7 +322,8 @@ public final class VaultSecurity {
                 JSONObject o = arr.getJSONObject(i);
                 out.add(new String[]{o.optString("title", "Note"), o.optString("body", "")});
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to decrypt or parse vault notes", t);
         }
         return out;
     }
@@ -350,13 +339,14 @@ public final class VaultSecurity {
             }
             putString(ctx, "vault_notes_gcm", encryptString(arr.toString()));
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to encrypt and save vault notes", t);
             return false;
         }
     }
 
     // -------------------------------------------------------------------------
-    // App Gate State, Dynamic Launcher/IME Discovery & Provider Sync
+    // App Gate State, Dynamic Launcher/IME Discovery & Provider IPC
     // -------------------------------------------------------------------------
 
     public static boolean isGuardEnabled(Context ctx) {
@@ -366,6 +356,7 @@ public final class VaultSecurity {
     public static void setGuardEnabled(Context ctx, boolean enabled) {
         putBoolean(ctx, "guard_enabled", enabled);
         syncGateConfigToProvider(ctx);
+        appendAuditEvent(ctx, "GATE_STATE enabled=" + enabled);
     }
 
     public static String getGuardMode(Context ctx) {
@@ -375,18 +366,11 @@ public final class VaultSecurity {
     public static void setGuardMode(Context ctx, String mode) {
         putString(ctx, "guard_mode", mode);
         syncGateConfigToProvider(ctx);
+        appendAuditEvent(ctx, "GATE_MODE mode=" + mode);
     }
 
     public static Set<String> getProtectedPackages(Context ctx) {
-        Set<String> out = new HashSet<>();
-        String csv = readConfig(ctx).optString("protected_pkgs", "");
-        if (!csv.isEmpty()) {
-            for (String s : csv.split(",")) {
-                String t = s.trim();
-                if (!t.isEmpty()) out.add(t);
-            }
-        }
-        return out;
+        return new HashSet<>(GatePolicy.parseCsv(readConfig(ctx).optString("protected_pkgs", "")));
     }
 
     public static void setProtectedPackages(Context ctx, Set<String> pkgs) {
@@ -394,6 +378,10 @@ public final class VaultSecurity {
         syncGateConfigToProvider(ctx);
     }
 
+    /**
+     * Dynamically discovers exact safe packages installed on this device:
+     * active HOME launchers, default & enabled Android IMEs, and default dialer.
+     */
     public static Set<String> detectDynamicSafePackages(Context ctx) {
         Set<String> safe = new LinkedHashSet<>();
         safe.add(ctx.getPackageName());
@@ -404,19 +392,26 @@ public final class VaultSecurity {
             List<ResolveInfo> homes = pm.queryIntentActivities(home, PackageManager.MATCH_DEFAULT_ONLY);
             if (homes != null) {
                 for (ResolveInfo ri : homes) {
-                    if (ri.activityInfo != null && ri.activityInfo.packageName != null) {
+                    if (ri.activityInfo != null && GatePolicy.isValidPackageName(ri.activityInfo.packageName)) {
                         safe.add(ri.activityInfo.packageName);
                     }
                 }
             }
-        } catch (Throwable ignored) {
+            Intent dial = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:"));
+            ResolveInfo dialRi = pm.resolveActivity(dial, PackageManager.MATCH_DEFAULT_ONLY);
+            if (dialRi != null && dialRi.activityInfo != null
+                    && GatePolicy.isValidPackageName(dialRi.activityInfo.packageName)) {
+                safe.add(dialRi.activityInfo.packageName);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to query dynamic launcher/dialer packages", t);
         }
         try {
-            String ime = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
-            if (ime != null && ime.contains("/")) {
-                safe.add(ime.substring(0, ime.indexOf('/')));
-            }
-        } catch (Throwable ignored) {
+            String defIme = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            String enabledImes = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.ENABLED_INPUT_METHODS);
+            safe.addAll(GatePolicy.parseInputMethodPackages(defIme, enabledImes));
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to query enabled IME packages", t);
         }
         return safe;
     }
@@ -443,7 +438,8 @@ public final class VaultSecurity {
                     VaultStateProvider.METHOD_SET_GATE_CONFIG,
                     null,
                     extras);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to sync gate config to VaultStateProvider", t);
         }
     }
 
@@ -456,8 +452,26 @@ public final class VaultSecurity {
                     VaultStateProvider.METHOD_APPROVE_PKG,
                     pkg,
                     extras);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to approve package window for " + pkg, t);
         }
+    }
+
+    public static String consumeLaunchToken(Context ctx, String token) {
+        if (token == null || token.isEmpty()) return null;
+        try {
+            Bundle res = ctx.getContentResolver().call(
+                    VaultStateProvider.CONTENT_URI,
+                    VaultStateProvider.METHOD_CONSUME_LAUNCH_TOKEN,
+                    token,
+                    null);
+            if (res != null && res.getBoolean("valid", false)) {
+                return res.getString("target_pkg", null);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to consume launch token", t);
+        }
+        return null;
     }
 
     public static boolean isLsposedHookActive(Context ctx) {
@@ -466,13 +480,14 @@ public final class VaultSecurity {
                     VaultStateProvider.CONTENT_URI,
                     VaultStateProvider.METHOD_GET_STATUS, null, null);
             return res != null && res.getBoolean("lsposed_active", false);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to query LSPosed hook status", t);
             return false;
         }
     }
 
     // -------------------------------------------------------------------------
-    // Physical NFC Key Binding (Salted PBKDF2-HMAC-SHA256)
+    // Physical NFC Tag Second Factor (Salted PBKDF2-HMAC-SHA256; paired with Passphrase)
     // -------------------------------------------------------------------------
 
     public static boolean bindNfcUid(Context ctx, String uidHex) {
@@ -480,15 +495,18 @@ public final class VaultSecurity {
         try {
             byte[] salt = new byte[16];
             new SecureRandom().nextBytes(salt);
-            putString(ctx, "nfc_uid_hash", hashWithPbkdf2("NFC:" + uidHex.toUpperCase(), salt));
+            putString(ctx, "nfc_uid_hash", GatePolicy.hashPbkdf2("NFC:" + uidHex.toUpperCase(Locale.ROOT), salt));
+            appendAuditEvent(ctx, "NFC_2FA bound=true");
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to bind NFC tag UID", t);
             return false;
         }
     }
 
     public static void clearBoundNfc(Context ctx) {
         putString(ctx, "nfc_uid_hash", null);
+        appendAuditEvent(ctx, "NFC_2FA bound=false");
     }
 
     public static boolean hasBoundNfc(Context ctx) {
@@ -498,11 +516,11 @@ public final class VaultSecurity {
     public static boolean matchesBoundNfc(Context ctx, String uidHex) {
         String stored = readConfig(ctx).optString("nfc_uid_hash", "");
         if (stored.isEmpty() || uidHex == null) return false;
-        return verifyPbkdf2("NFC:" + uidHex.toUpperCase(), stored);
+        return GatePolicy.verifyPbkdf2("NFC:" + uidHex.toUpperCase(Locale.ROOT), stored);
     }
 
     // -------------------------------------------------------------------------
-    // Wallpaper, Haptics, Device Owner, Audit Log & SELinux-Clean Telemetry
+    // Wallpaper, Haptics, Device Owner, Persistent Audit Log & Telemetry
     // -------------------------------------------------------------------------
 
     public static boolean applyMinimalistWallpapers(Context ctx) {
@@ -516,7 +534,8 @@ public final class VaultSecurity {
                 wm.setStream(lockIs, null, true, WallpaperManager.FLAG_LOCK);
             }
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to apply minimalist wallpapers", t);
             return false;
         }
     }
@@ -531,7 +550,22 @@ public final class VaultSecurity {
             } else {
                 v.vibrate(pattern, -1);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Vibration feedback unavailable", t);
+        }
+    }
+
+    public static void appendAuditEvent(Context ctx, String message) {
+        if (message == null || message.trim().isEmpty()) return;
+        try {
+            String ts = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+            ctx.getContentResolver().call(
+                    VaultStateProvider.CONTENT_URI,
+                    VaultStateProvider.METHOD_APPEND_AUDIT,
+                    "[" + ts + "] " + message.trim(),
+                    null);
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to append audit event", t);
         }
     }
 
@@ -542,9 +576,10 @@ public final class VaultSecurity {
                     VaultStateProvider.METHOD_GET_AUDIT, null, null);
             String log = (res != null) ? res.getString("audit", "") : "";
             if (log != null && !log.trim().isEmpty()) return log;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to read audit log from provider", t);
         }
-        return "No sandbox shell events recorded yet.\nRun `lbd-shell-sandbox` in a terminal to test.";
+        return "No audit events recorded yet.\nSecurity lockouts, gate toggles, and lbd-shell-sandbox events are persisted here.";
     }
 
     public static void clearAuditLog(Context ctx) {
@@ -552,7 +587,8 @@ public final class VaultSecurity {
             ctx.getContentResolver().call(
                     VaultStateProvider.CONTENT_URI,
                     VaultStateProvider.METHOD_CLEAR_AUDIT, null, null);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to clear audit log", t);
         }
     }
 
@@ -560,7 +596,8 @@ public final class VaultSecurity {
         try {
             DevicePolicyManager dpm = (DevicePolicyManager) ctx.getSystemService(Context.DEVICE_POLICY_SERVICE);
             return dpm != null && dpm.isDeviceOwnerApp(ctx.getPackageName());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to query Device Owner status", t);
             return false;
         }
     }
@@ -582,10 +619,13 @@ public final class VaultSecurity {
             }
             try {
                 dpm.setUninstallBlocked(admin, ctx.getPackageName(), lock);
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "setUninstallBlocked unsupported on this Android version", t);
             }
+            appendAuditEvent(ctx, "DEVICE_OWNER_POLICY lock=" + lock);
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to apply Device Owner policies", t);
             return false;
         }
     }
@@ -594,7 +634,8 @@ public final class VaultSecurity {
         String kernel = "Unknown";
         try {
             kernel = Os.uname().release;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to read kernel uname", t);
         }
         String abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0)
                 ? Build.SUPPORTED_ABIS[0] : "unknown";
@@ -611,10 +652,11 @@ public final class VaultSecurity {
                 String stStr = (st == BatteryManager.BATTERY_STATUS_CHARGING) ? "Charging"
                         : (st == BatteryManager.BATTERY_STATUS_NOT_CHARGING ? "Paused/Guard" : "Idle");
                 batStr = (pct >= 0 ? pct + "%" : "N/A")
-                        + (tmp > 0 ? String.format(" · %.1f°C", tmp / 10.0f) : "")
+                        + (tmp > 0 ? String.format(Locale.US, " · %.1f°C", tmp / 10.0f) : "")
                         + " (" + stStr + ")";
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Failed to read battery broadcast telemetry", t);
         }
 
         StringBuilder sb = new StringBuilder();
